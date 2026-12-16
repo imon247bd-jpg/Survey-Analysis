@@ -1,0 +1,356 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'imon247bd@gmail.com';
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'hasLoadedStarterPack', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'email', 'role', 'hasLoadedStarterPack', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200))
+        && (!('role' in data) || data.role in ['admin', 'team_admin', 'moderator', 'worker', 'regular_user'])
+        && data.hasLoadedStarterPack is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeamInvite(data, inviteId) {
+      return data.keys().hasAll(['id', 'email', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'email', 'role', 'assignedBy', 'notes', 'createdAt', 'updatedAt'])
+        && data.id is string
+        && data.id == inviteId
+        && isValidId(data.id)
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 200
+        && data.role in ['admin', 'team_admin', 'moderator', 'worker', 'regular_user']
+        && data.assignedBy is string
+        && data.assignedBy.size() <= 200
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWebhook(data, webhookId) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'url', 'event', 'active', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'name', 'url', 'event', 'active',
+          'rateLimitMaxPerMinute', 'burstLimit', 'dailyQuotaLimit', 'createdAt'
+        ])
+        && data.id is string
+        && data.id == webhookId
+        && isValidId(data.id)
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 100
+        && data.url is string
+        && data.url.size() >= 8
+        && data.url.size() <= 500
+        && data.url.matches('^https?://.*')
+        && data.event in ['survey.completed', 'response.received']
+        && data.active is bool
+        && (!('rateLimitMaxPerMinute' in data) || ((data.rateLimitMaxPerMinute is int || data.rateLimitMaxPerMinute is float) && data.rateLimitMaxPerMinute >= 1 && data.rateLimitMaxPerMinute <= 600))
+        && (!('burstLimit' in data) || ((data.burstLimit is int || data.burstLimit is float) && data.burstLimit >= 1 && data.burstLimit <= 120))
+        && (!('dailyQuotaLimit' in data) || ((data.dailyQuotaLimit is int || data.dailyQuotaLimit is float) && data.dailyQuotaLimit >= 1 && data.dailyQuotaLimit <= 50000))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDataSource(data, sourceId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'name', 'providerType', 'baseUrl', 'trackedParams',
+          'defaultParams', 'redirectCompleteUrl', 'redirectTerminateUrl',
+          'redirectQuotafullUrl', 'callbackUrl', 'status', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'name', 'providerType', 'baseUrl', 'trackedParams',
+          'defaultParams', 'redirectCompleteUrl', 'redirectTerminateUrl',
+          'redirectQuotafullUrl', 'callbackUrl', 'status', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == sourceId
+        && isValidId(data.id)
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 100
+        && data.providerType in ['Cint', 'Samplicio', 'Spectrum', 'Qualtrics', 'Dynata', 'Custom']
+        && data.baseUrl is string
+        && data.baseUrl.size() <= 500
+        && data.trackedParams is list
+        && data.trackedParams.size() <= 15
+        && (data.trackedParams.size() == 0 || (data.trackedParams[0] is string && data.trackedParams[0].size() <= 40))
+        && data.defaultParams is map
+        && data.defaultParams.size() <= 15
+        && data.redirectCompleteUrl is string
+        && data.redirectCompleteUrl.size() <= 500
+        && data.redirectTerminateUrl is string
+        && data.redirectTerminateUrl.size() <= 500
+        && data.redirectQuotafullUrl is string
+        && data.redirectQuotafullUrl.size() <= 500
+        && data.callbackUrl is string
+        && data.callbackUrl.size() <= 500
+        && data.status in ['active', 'paused']
+        && data.notes is string
+        && data.notes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSurvey(data, surveyId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'description', 'status', 'defaultSourceId',
+          'completionMessage', 'redirectUrl', 'questions', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'description', 'status', 'defaultSourceId',
+          'completionMessage', 'redirectUrl', 'questions',
+          'themeAccentColor', 'themeFont', 'logoUrl', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == surveyId
+        && isValidId(data.id)
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 160
+        && data.description is string
+        && data.description.size() <= 1000
+        && data.status in ['draft', 'published', 'archived']
+        && data.defaultSourceId is string
+        && data.defaultSourceId.size() <= 128
+        && data.completionMessage is string
+        && data.completionMessage.size() <= 400
+        && data.redirectUrl is string
+        && data.redirectUrl.size() <= 500
+        && data.questions is list
+        && data.questions.size() <= 50
+        && (data.questions.size() == 0 || data.questions[0] is map)
+        && (!('themeAccentColor' in data) || data.themeAccentColor in ['slate', 'indigo', 'emerald', 'rose', 'amber'])
+        && (!('themeFont' in data) || data.themeFont in ['sans', 'display', 'mono'])
+        && (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidResponse(data, surveyId, responseId) {
+      return data.keys().hasAll([
+          'id', 'surveyId', 'surveyOwnerId', 'answers', 'sourceId', 'sourceName',
+          'routerParams', 'completionOutcome', 'durationSeconds', 'isSample', 'submittedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'surveyId', 'surveyOwnerId', 'answers', 'sourceId', 'sourceName',
+          'routerParams', 'completionOutcome', 'durationSeconds', 'isSample', 'submittedAt'
+        ])
+        && data.id is string
+        && data.id == responseId
+        && isValidId(data.id)
+        && data.surveyId is string
+        && data.surveyId == surveyId
+        && isValidId(data.surveyId)
+        && data.surveyOwnerId is string
+        && data.surveyOwnerId.size() >= 1
+        && data.surveyOwnerId.size() <= 128
+        && data.answers is map
+        && data.answers.size() <= 60
+        && data.sourceId is string
+        && data.sourceId.size() <= 128
+        && data.sourceName is string
+        && data.sourceName.size() <= 100
+        && data.routerParams is map
+        && data.routerParams.size() <= 20
+        && data.completionOutcome in ['complete', 'terminate', 'quotafull']
+        && (data.durationSeconds is int || data.durationSeconds is float)
+        && data.durationSeconds >= 0
+        && data.durationSeconds <= 86400
+        && data.isSample is bool
+        && data.submittedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isVerifiedUser()
+        && isValidUserProfile(incoming(), userId)
+        && (!('role' in incoming()) || incoming().role == 'regular_user' || (isAdmin() && incoming().role == 'admin'))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isVerifiedUser()
+        && (isOwner(userId) || isAdmin())
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isAdmin() || !('role' in incoming().diff(existing()).affectedKeys()))
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'photoURL', 'hasLoadedStarterPack', 'role', 'email', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /teamInvites/{inviteId} {
+      allow get: if isValidId(inviteId) && (
+        isAdmin() ||
+        (isVerifiedUser() && existing().email == request.auth.token.email)
+      );
+      allow list: if isAdmin() || (
+        isVerifiedUser() && resource.data.email == request.auth.token.email
+      );
+      allow create: if isAdmin()
+        && isValidId(inviteId)
+        && isValidTeamInvite(incoming(), inviteId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(inviteId)
+        && isValidTeamInvite(incoming(), inviteId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'role', 'assignedBy', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(inviteId);
+    }
+
+    match /webhooks/{webhookId} {
+      allow get: if isValidId(webhookId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(webhookId)
+        && isValidWebhook(incoming(), webhookId)
+        && incoming().createdAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(webhookId)
+        && isValidWebhook(incoming(), webhookId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'url', 'event', 'active', 'rateLimitMaxPerMinute', 'burstLimit', 'dailyQuotaLimit'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(webhookId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /dataSources/{sourceId} {
+      allow get: if isValidId(sourceId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(sourceId)
+        && isValidDataSource(incoming(), sourceId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(sourceId)
+        && isValidDataSource(incoming(), sourceId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'providerType', 'baseUrl', 'trackedParams', 'defaultParams',
+          'redirectCompleteUrl', 'redirectTerminateUrl', 'redirectQuotafullUrl',
+          'callbackUrl', 'status', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(sourceId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /surveys/{surveyId} {
+      allow get: if isValidId(surveyId) && (
+        existing().status == 'published' ||
+        (isSignedIn() && existing().ownerId == request.auth.uid)
+      );
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(surveyId)
+        && isValidSurvey(incoming(), surveyId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(surveyId)
+        && isValidSurvey(incoming(), surveyId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'status', 'defaultSourceId',
+          'completionMessage', 'redirectUrl', 'questions',
+          'themeAccentColor', 'themeFont', 'logoUrl', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(surveyId) && existing().ownerId == request.auth.uid;
+
+      match /responses/{responseId} {
+        allow get: if isValidId(surveyId)
+          && isValidId(responseId)
+          && isSignedIn()
+          && get(/databases/$(database)/documents/surveys/$(surveyId)).data.ownerId == request.auth.uid;
+        allow list: if isSignedIn()
+          && get(/databases/$(database)/documents/surveys/$(surveyId)).data.ownerId == request.auth.uid;
+        allow create: if isValidId(surveyId)
+          && isValidId(responseId)
+          && isValidResponse(incoming(), surveyId, responseId)
+          && incoming().submittedAt == request.time
+          && exists(/databases/$(database)/documents/surveys/$(surveyId))
+          && incoming().surveyOwnerId == get(/databases/$(database)/documents/surveys/$(surveyId)).data.ownerId
+          && (
+            get(/databases/$(database)/documents/surveys/$(surveyId)).data.status == 'published' ||
+            (isVerifiedUser() && get(/databases/$(database)/documents/surveys/$(surveyId)).data.ownerId == request.auth.uid)
+          );
+        allow update: if false;
+        allow delete: if isVerifiedUser()
+          && isValidId(surveyId)
+          && isValidId(responseId)
+          && get(/databases/$(database)/documents/surveys/$(surveyId)).data.ownerId == request.auth.uid;
+      }
+    }
+  }
+}

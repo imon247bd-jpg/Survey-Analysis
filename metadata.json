@@ -1,0 +1,6 @@
+{
+  "name": "SurveySource Studio",
+  "description": "Create and publish surveys, manage data source routing parameters, visualize response charts, and export CSV datasets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

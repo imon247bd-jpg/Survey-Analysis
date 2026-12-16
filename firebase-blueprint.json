@@ -1,0 +1,394 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Private workspace user preferences and starter-pack onboarding state.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "team_admin", "moderator", "worker", "regular_user"]
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "hasLoadedStarterPack": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "hasLoadedStarterPack", "createdAt", "updatedAt"]
+    },
+    "TeamInvite": {
+      "title": "Team Role Assignment",
+      "description": "Admin-managed role grants keyed by teammate email address.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "team_admin", "moderator", "worker", "regular_user"]
+        },
+        "assignedBy": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "email", "role", "assignedBy", "createdAt", "updatedAt"]
+    },
+    "DataSourceModule": {
+      "title": "Data Source Module",
+      "description": "Survey router and sample source configuration including URL query parameters and outcome redirects.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "providerType": {
+          "type": "string",
+          "enum": ["Cint", "Samplicio", "Spectrum", "Qualtrics", "Dynata", "Custom"]
+        },
+        "baseUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "trackedParams": {
+          "type": "array"
+        },
+        "defaultParams": {
+          "type": "object"
+        },
+        "redirectCompleteUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "redirectTerminateUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "redirectQuotafullUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "callbackUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "paused"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "providerType",
+        "baseUrl",
+        "trackedParams",
+        "defaultParams",
+        "redirectCompleteUrl",
+        "redirectTerminateUrl",
+        "redirectQuotafullUrl",
+        "callbackUrl",
+        "status",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Survey": {
+      "title": "Survey",
+      "description": "Survey definition with ordered questions, branding theme, publishing status, and linked default data source.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "published", "archived"]
+        },
+        "defaultSourceId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "completionMessage": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "redirectUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "questions": {
+          "type": "array"
+        },
+        "themeAccentColor": {
+          "type": "string",
+          "enum": ["slate", "indigo", "emerald", "rose", "amber"]
+        },
+        "themeFont": {
+          "type": "string",
+          "enum": ["sans", "display", "mono"]
+        },
+        "logoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "description",
+        "status",
+        "defaultSourceId",
+        "completionMessage",
+        "redirectUrl",
+        "questions",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SurveyResponse": {
+      "title": "Survey Response",
+      "description": "Submitted respondent answers and captured inbound router query parameters.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "surveyId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "surveyOwnerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "answers": {
+          "type": "object"
+        },
+        "sourceId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sourceName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "routerParams": {
+          "type": "object"
+        },
+        "completionOutcome": {
+          "type": "string",
+          "enum": ["complete", "terminate", "quotafull"]
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "isSample": {
+          "type": "boolean"
+        },
+        "submittedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "surveyId",
+        "surveyOwnerId",
+        "answers",
+        "sourceId",
+        "sourceName",
+        "routerParams",
+        "completionOutcome",
+        "durationSeconds",
+        "isSample",
+        "submittedAt"
+      ]
+    },
+    "Webhook": {
+      "title": "Webhook Endpoint",
+      "description": "Configured webhook endpoint for survey completion and response events.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "event": {
+          "type": "string",
+          "enum": ["survey.completed", "response.received"]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "rateLimitMaxPerMinute": {
+          "type": "number",
+          "description": "Maximum allowed webhook dispatches per 60-second sliding window (1-600)."
+        },
+        "burstLimit": {
+          "type": "number",
+          "description": "Maximum allowed webhook dispatches per 10-second burst window (1-120)."
+        },
+        "dailyQuotaLimit": {
+          "type": "number",
+          "description": "Maximum allowed webhook dispatches per UTC day (1-50000)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "name", "url", "event", "active", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private user workspace profile document."
+    },
+    "/teamInvites/{inviteId}": {
+      "schema": {
+        "$ref": "#/entities/TeamInvite"
+      },
+      "description": "Admin-managed team member role assignments by email."
+    },
+    "/dataSources/{sourceId}": {
+      "schema": {
+        "$ref": "#/entities/DataSourceModule"
+      },
+      "description": "Owner-scoped survey data source and router module configurations."
+    },
+    "/surveys/{surveyId}": {
+      "schema": {
+        "$ref": "#/entities/Survey"
+      },
+      "description": "Survey definitions owned by creators; publicly readable when status is published."
+    },
+    "/surveys/{surveyId}/responses/{responseId}": {
+      "schema": {
+        "$ref": "#/entities/SurveyResponse"
+      },
+      "description": "Immutable survey responses and captured router parameters scoped under each survey."
+    },
+    "/webhooks/{webhookId}": {
+      "schema": {
+        "$ref": "#/entities/Webhook"
+      },
+      "description": "Owner-scoped webhook notification endpoint configurations."
+    }
+  }
+}

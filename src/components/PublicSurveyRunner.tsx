@@ -64,6 +64,23 @@ export function PublicSurveyRunner({ surveyId }: PublicSurveyRunnerProps) {
     return resolveOutcomeRedirectUrl(survey.redirectUrl, routerParams, 'complete');
   }, [survey?.redirectUrl, routerParams]);
 
+  const forwardedExternalSurveyUrl = useMemo(() => {
+    if (!survey?.externalUrl) return '';
+    const safe = sanitizeHttpUrl(survey.externalUrl);
+    if (!safe) return '';
+    try {
+      const parsed = new URL(safe);
+      Object.entries(routerParams).forEach(([k, v]) => {
+        if (v && !parsed.searchParams.has(k)) {
+          parsed.searchParams.set(k, v);
+        }
+      });
+      return parsed.toString();
+    } catch {
+      return safe;
+    }
+  }, [survey?.externalUrl, routerParams]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!survey) return;
@@ -169,16 +186,19 @@ export function PublicSurveyRunner({ surveyId }: PublicSurveyRunnerProps) {
       : survey.themeFont === 'mono'
       ? 'font-mono'
       : 'font-sans';
-  const accentBtnClass =
-    survey.themeAccentColor === 'indigo'
-      ? 'bg-indigo-600 hover:bg-indigo-700'
-      : survey.themeAccentColor === 'emerald'
-      ? 'bg-emerald-600 hover:bg-emerald-700'
-      : survey.themeAccentColor === 'rose'
-      ? 'bg-rose-600 hover:bg-rose-700'
-      : survey.themeAccentColor === 'amber'
-      ? 'bg-amber-600 hover:bg-amber-700'
-      : 'bg-slate-900 hover:bg-slate-800';
+  const isHexColor = (c: string) => typeof c === 'string' && c.startsWith('#');
+  const accentStyle = isHexColor(survey.themeAccentColor || '') ? { backgroundColor: survey.themeAccentColor } : undefined;
+  const accentBtnClass = isHexColor(survey.themeAccentColor || '')
+    ? 'hover:opacity-90'
+    : survey.themeAccentColor === 'indigo'
+    ? 'bg-indigo-600 hover:bg-indigo-700'
+    : survey.themeAccentColor === 'emerald'
+    ? 'bg-emerald-600 hover:bg-emerald-700'
+    : survey.themeAccentColor === 'rose'
+    ? 'bg-rose-600 hover:bg-rose-700'
+    : survey.themeAccentColor === 'amber'
+    ? 'bg-amber-600 hover:bg-amber-700'
+    : 'bg-slate-900 hover:bg-slate-800';
 
   return (
     <div className={`min-h-screen bg-slate-50 py-10 px-4 sm:px-6 ${fontClass}`}>
@@ -212,6 +232,7 @@ export function PublicSurveyRunner({ surveyId }: PublicSurveyRunnerProps) {
                   <a
                     href={safeExternalRedirect}
                     rel="noopener noreferrer"
+                    style={accentStyle}
                     className={`inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white rounded-lg ${accentBtnClass}`}
                   >
                     <span>Continue to Partner Redirect</span>
@@ -246,6 +267,36 @@ export function PublicSurveyRunner({ surveyId }: PublicSurveyRunnerProps) {
                   className="bg-red-50 border border-red-200 text-red-800 text-sm rounded-lg px-4 py-3"
                 >
                   {validationError}
+                </div>
+              )}
+
+              {forwardedExternalSurveyUrl && (
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold uppercase tracking-wider text-indigo-700">
+                        External Survey Study Link
+                      </p>
+                      <p className="font-mono text-xs text-slate-600 truncate mt-1">
+                        {forwardedExternalSurveyUrl}
+                      </p>
+                    </div>
+                    <a
+                      href={forwardedExternalSurveyUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={accentStyle}
+                      className={`inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white rounded-lg shrink-0 transition-colors ${accentBtnClass}`}
+                    >
+                      <span>Open External Survey</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  </div>
+                  {survey.questions.length === 0 && (
+                    <p className="text-xs text-slate-500">
+                      Complete the external questionnaire in the linked tab, then click Submit Survey below to log your session completion.
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -370,7 +421,8 @@ export function PublicSurveyRunner({ surveyId }: PublicSurveyRunnerProps) {
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-6 py-2.5 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer"
+                  style={accentStyle}
+                  className={`px-6 py-2.5 text-sm font-semibold text-white rounded-lg disabled:opacity-50 transition-colors cursor-pointer ${accentBtnClass}`}
                 >
                   {submitting ? 'Submitting...' : 'Submit Survey'}
                 </button>

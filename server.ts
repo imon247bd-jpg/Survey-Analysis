@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
+import fs from 'node:fs';
 import net from 'node:net';
+import path from 'node:path';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
@@ -809,6 +811,344 @@ Return a strict JSON object with this exact structure (no markdown fences around
     { id: 'baul_ep_kantar', name: 'KANTAR / LIGHTSPEED Module', provider: 'Kantar', url: 'https://www.baul.app/sis2/kantar/modulo.php', activeStudies: 1 },
     { id: 'baul_ep_innovatemr', name: 'INNOVATEMR Module', provider: 'InnovateMR', url: 'https://www.baul.app/sis2/innovatemr/modulo.php', activeStudies: 1 },
   ];
+
+  interface ExtractedChatCallback {
+    sourceUrl: string;
+    hostname: string;
+    providerHint: string;
+    detectedRid: string;
+    detectedRidParam: string;
+    detectedToken?: string;
+    sid?: string;
+    pid?: string;
+    resid?: string;
+    participant?: string;
+    supplierId?: string;
+    primaryCallbackUrl: string;
+    alternativeCallbackUrl: string;
+    moduleName?: string;
+    moduleUrl?: string;
+    candidates: { param: string; value: string }[];
+  }
+
+  function extractChatCallbacksFromConversation(
+    currentMessage: string,
+    chatHistory: unknown,
+    matchedModules: ConnectedBaulProviderTarget[]
+  ): ExtractedChatCallback[] {
+    const textChunks: string[] = [];
+    if (Array.isArray(chatHistory)) {
+      for (const h of chatHistory.slice(-8)) {
+        if (h && h.role === 'user' && typeof h.text === 'string') {
+          textChunks.push(h.text);
+        }
+      }
+    }
+    textChunks.push(currentMessage);
+    const combinedUserText = textChunks.join('\n');
+
+    const urlMatches = Array.from(
+      new Set((combinedUserText.match(/https?:\/\/[^\s"'<>)\]]+/gi) || []).map((u) => u.replace(/[.,;!?]+$/, '')))
+    );
+
+    if (urlMatches.length === 0) return [];
+
+    // Look across all mentioned URLs and plain text for a Notch / callback token if supplied separately
+    let sharedToken = '';
+    let sharedNotchBase = 'https://notch.insights.supply/cb/';
+    for (const uStr of urlMatches) {
+      try {
+        const parsed = new URL(uStr);
+        const tok = parsed.searchParams.get('token');
+        if (tok && !/^\{.*\}$/.test(tok)) {
+          sharedToken = tok;
+        }
+        if (parsed.hostname.toLowerCase().includes('notch.insights.supply')) {
+          sharedNotchBase = `${parsed.origin}${parsed.pathname}`;
+        }
+      } catch {
+        // ignore malformed URL
+      }
+    }
+    if (!sharedToken) {
+      const inlineTokenMatch = combinedUserText.match(/\btoken\s*[:=]\s*([a-zA-Z0-9._-]{8,})/i);
+      if (inlineTokenMatch?.[1]) {
+        sharedToken = inlineTokenMatch[1];
+      }
+    }
+
+    const ridPriority = [
+      'pid',
+      'rid',
+      'resid',
+      'psid',
+      'participant',
+      'transaction_id',
+      'risn',
+      'rvsid',
+      'sid',
+      'uid',
+      'id',
+    ];
+
+    const results: ExtractedChatCallback[] = [];
+    const primaryModule = matchedModules[0];
+
+    for (const rawUrl of urlMatches) {
+      try {
+        const u = new URL(rawUrl);
+        const hostname = u.hostname.toLowerCase();
+        // Skip Baul catalog UI URLs unless they carry survey query parameters
+        if (hostname.includes('baul.app') && Array.from(u.searchParams.keys()).length === 0) {
+          continue;
+        }
+
+        const lowerMap = new Map<string, { origKey: string; val: string }>();
+        u.searchParams.forEach((v, k) => {
+          lowerMap.set(k.toLowerCase(), { origKey: k, val: v.trim() });
+        });
+
+        const candidates: { param: string; value: string }[] = [];
+        for (const key of ridPriority) {
+          const hit = lowerMap.get(key);
+          if (hit && hit.val && !/^x{3,}$/i.test(hit.val) && !/^\{.*\}$/.test(hit.val)) {
+            candidates.push({ param: hit.origKey, value: hit.val });
+          }
+        }
+
+        const detectedRidParam = candidates[0]?.param || '';
+        const detectedRid = candidates[0]?.value || '';
+        const localToken = lowerMap.get('token')?.val || sharedToken;
+        const pidVal = lowerMap.get('pid')?.val || lowerMap.get('project_id')?.val || '';
+        const sidVal = lowerMap.get('sid')?.val || '';
+        const residVal = lowerMap.get('resid')?.val || '';
+        const participantVal = lowerMap.get('participant')?.val || '';
+        const supplierIdVal = lowerMap.get('supplier_id')?.val || '';
+
+        const effectiveRid = detectedRid || '{RID}';
+        const effectivePid = pidVal || 'STUDY-9021';
+
+        let providerHint = 'Custom Survey Link';
+        let primaryCallbackUrl = `https://www.samplicio.us/s/ClientCallBack.aspx?RIS=10&RID=${effectiveRid}&pid=${effectivePid}`;
+        let alternativeCallbackUrl = `${sharedNotchBase}?token=${localToken || '{NOTCH_STATUS_TOKEN}'}&RID=${effectiveRid}`;
+
+        if (hostname.includes('notch.insights.supply') || localToken) {
+          providerHint = 'Notch / Samplicio Callback';
+          primaryCallbackUrl = `${sharedNotchBase}?token=${localToken || '{NOTCH_STATUS_TOKEN}'}&RID=${effectiveRid}`;
+          alternativeCallbackUrl =
+            residVal || hostname.includes('researchresults.com')
+              ? `https://dkr1.ssisurveys.com/jrouter/complete?rst=1&psid=${effectiveRid}`
+              : `https://www.samplicio.us/s/ClientCallBack.aspx?RIS=10&RID=${effectiveRid}&pid=${effectivePid}`;
+        } else if (hostname.includes('cmix.com')) {
+          providerHint = 'CMIX Survey';
+          primaryCallbackUrl = `https://www.samplicio.us/s/ClientCallBack.aspx?RIS=10&RID=${effectiveRid}&pid=${effectivePid}`;
+          alternativeCallbackUrl = `${sharedNotchBase}?token={NOTCH_STATUS_TOKEN}&RID=${effectiveRid}`;
+        } else if (hostname.includes('researchresults.com') || hostname.includes('ssisurveys') || residVal) {
+          providerHint = 'SSI-DKR / Dynata';
+          primaryCallbackUrl = `https://dkr1.ssisurveys.com/jrouter/complete?rst=1&psid=${effectiveRid}`;
+          alternativeCallbackUrl = `${sharedNotchBase}?token={NOTCH_STATUS_TOKEN}&RID=${effectiveRid}`;
+        } else if (hostname.includes('lumen-research.com') || participantVal) {
+          providerHint = 'Lumen / Samplicio';
+          primaryCallbackUrl = `https://www.samplicio.us/s/ClientCallBack.aspx?RIS=10&RID=${effectiveRid}&pid=${effectivePid}`;
+          alternativeCallbackUrl = `${sharedNotchBase}?token={NOTCH_STATUS_TOKEN}&RID=${effectiveRid}`;
+        } else if (hostname.includes('spectrum') || lowerMap.has('transaction_id')) {
+          providerHint = 'PureSpectrum';
+          primaryCallbackUrl = `https://spectrumsurveys.com/surveydone?st=21&transaction_id=${effectiveRid}`;
+          alternativeCallbackUrl = `https://www.samplicio.us/s/ClientCallBack.aspx?RIS=10&RID=${effectiveRid}&pid=${effectivePid}`;
+        } else if (hostname.includes('cint.com')) {
+          providerHint = 'Cint Exchange';
+          primaryCallbackUrl = `https://s.cint.com/Survey/Complete?id=${effectiveRid}&status=complete`;
+          alternativeCallbackUrl = `${sharedNotchBase}?token={NOTCH_STATUS_TOKEN}&RID=${effectiveRid}`;
+        }
+
+        if (candidates.length > 0 || localToken || hostname.includes('notch.insights.supply')) {
+          results.push({
+            sourceUrl: rawUrl,
+            hostname,
+            providerHint,
+            detectedRid: effectiveRid,
+            detectedRidParam: detectedRidParam || 'RID',
+            detectedToken: localToken || undefined,
+            sid: sidVal || undefined,
+            pid: pidVal || undefined,
+            resid: residVal || undefined,
+            participant: participantVal || undefined,
+            supplierId: supplierIdVal || undefined,
+            primaryCallbackUrl,
+            alternativeCallbackUrl,
+            moduleName: primaryModule?.name,
+            moduleUrl: primaryModule?.url,
+            candidates,
+          });
+        }
+      } catch {
+        // ignore invalid URL
+      }
+    }
+
+    return results.slice(0, 4);
+  }
+
+  // API route for Gemini multi-turn chat with Baul.app router search grounding & model selection
+  app.post('/api/gemini/chat', async (req, res) => {
+    const { message, history, model, systemInstruction } = req.body || {};
+    if (!message || typeof message !== 'string') {
+      return res.status(400).json({ error: 'Message is required.' });
+    }
+
+    const selectedModel =
+      typeof model === 'string' &&
+      [
+        'gemini-4-hydrogen',
+        'gemini-4-carbon',
+        'gemini-4-neon',
+        'gemini-3.5-flash-lite',
+        'gemini-2.5-flash',
+      ].includes(model)
+        ? model
+        : 'gemini-4-hydrogen';
+
+    const baseSystem =
+      typeof systemInstruction === 'string' && systemInstruction.trim()
+        ? systemInstruction.trim()
+        : 'You are an expert AI assistant and survey/router operations specialist for SurveySource Studio connected with Baul.app router modules.';
+
+    const combinedSearchText = [
+      message,
+      ...(Array.isArray(history)
+        ? history
+            .slice(-4)
+            .filter((h) => h && typeof h.text === 'string')
+            .map((h) => h.text)
+        : []),
+    ]
+      .join(' ')
+      .toLowerCase();
+
+    const matchingBaulTargets = CONNECTED_BAUL_PROVIDER_TARGETS.filter(
+      (t) =>
+        combinedSearchText.includes(t.name.toLowerCase()) ||
+        combinedSearchText.includes(t.provider.toLowerCase()) ||
+        combinedSearchText.includes(t.id.toLowerCase()) ||
+        combinedSearchText.includes('baul') ||
+        combinedSearchText.includes('router') ||
+        combinedSearchText.includes('module') ||
+        combinedSearchText.includes('survey') ||
+        combinedSearchText.includes('samplicio') ||
+        combinedSearchText.includes('cmix') ||
+        combinedSearchText.includes('dkr')
+    ).slice(0, 8);
+
+    const extractedCallbacks = extractChatCallbacksFromConversation(
+      message,
+      history,
+      matchingBaulTargets
+    );
+
+    const baulContextSnippet =
+      matchingBaulTargets.length > 0
+        ? `\n\nRelevant Baul.app Router / Module Catalog Matches:\n` +
+          matchingBaulTargets
+            .map(
+              (t) =>
+                `- ${t.name} (Provider: ${t.provider}, URL: ${t.url}, Active Studies: ${t.activeStudies})`
+            )
+            .join('\n')
+        : '';
+
+    const callbackContextSnippet =
+      extractedCallbacks.length > 0
+        ? `\n\nAuto-Extracted Entry Link Parameters & Formatted Completion Callback Links (present these formatted links directly to the user):\n` +
+          extractedCallbacks
+            .map(
+              (cb, idx) =>
+                `Link #${idx + 1} (${cb.providerHint} - ${cb.hostname}):\n` +
+                `  - Detected RID (${cb.detectedRidParam}): ${cb.detectedRid}\n` +
+                (cb.pid ? `  - PID: ${cb.pid}\n` : '') +
+                (cb.sid ? `  - sid: ${cb.sid}\n` : '') +
+                (cb.resid ? `  - resid: ${cb.resid}\n` : '') +
+                (cb.participant ? `  - participant: ${cb.participant}\n` : '') +
+                (cb.supplierId ? `  - SUPPLIER_ID: ${cb.supplierId}\n` : '') +
+                (cb.detectedToken ? `  - Token: ${cb.detectedToken}\n` : '') +
+                `  - Primary Completion URL: ${cb.primaryCallbackUrl}\n` +
+                `  - Alternative Callback URL: ${cb.alternativeCallbackUrl}` +
+                (cb.moduleName ? `\n  - Mapped Baul Module: ${cb.moduleName} (${cb.moduleUrl})` : '')
+            )
+            .join('\n\n') +
+          `\nInstruction: Directly provide the extracted RID (${extractedCallbacks[0].detectedRidParam} -> ${extractedCallbacks[0].detectedRid}) and copy-ready Primary and Alternative callback URLs above. Briefly note if {NOTCH_STATUS_TOKEN} requires inserting their live Notch status token.`
+        : '';
+
+    const fullSystemInstruction = baseSystem + baulContextSnippet + callbackContextSnippet;
+
+    try {
+      const apiKey = process.env.GEMINI_API_KEY;
+      if (!apiKey) {
+        const autoSummary =
+          extractedCallbacks.length > 0
+            ? `\n\nAuto-Extracted RID (${extractedCallbacks[0].detectedRidParam}): ${extractedCallbacks[0].detectedRid}\nPrimary Completion URL: ${extractedCallbacks[0].primaryCallbackUrl}\nAlternative Callback URL: ${extractedCallbacks[0].alternativeCallbackUrl}`
+            : '';
+        return res.json({
+          reply: `[Simulated ${selectedModel} Response] I processed your request.${
+            matchingBaulTargets.length > 0
+              ? ` Matched ${matchingBaulTargets.length} Baul.app router module(s) including ${matchingBaulTargets[0].name}.`
+              : ''
+          }${autoSummary}`,
+          baulMatches: matchingBaulTargets,
+          extractedCallbacks,
+        });
+      }
+
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const inputBlocks: any[] = [];
+      if (Array.isArray(history)) {
+        for (const h of history.slice(-12)) {
+          if (h && typeof h.text === 'string') {
+            if (h.role === 'user') {
+              inputBlocks.push({
+                type: 'user_input',
+                content: [{ type: 'text', text: h.text }],
+              });
+            } else if (h.role === 'assistant' || h.role === 'model') {
+              inputBlocks.push({
+                type: 'model_output',
+                content: [{ type: 'text', text: h.text }],
+              });
+            }
+          }
+        }
+      }
+      inputBlocks.push({
+        type: 'user_input',
+        content: [{ type: 'text', text: message }],
+      });
+
+      const interaction = await ai.interactions.create({
+        model: selectedModel,
+        input: inputBlocks,
+        system_instruction: fullSystemInstruction,
+        store: false,
+      });
+
+      const replyText = interaction.output_text?.trim() || 'No response generated.';
+      return res.json({
+        reply: replyText,
+        baulMatches: matchingBaulTargets,
+        extractedCallbacks,
+        modelUsed: selectedModel,
+      });
+    } catch (err) {
+      console.error('Gemini Chat Error:', err);
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gemini chat generation failed.',
+        baulMatches: matchingBaulTargets,
+        extractedCallbacks,
+      });
+    }
+  });
 
   interface ProviderSurveySyncSnapshot {
     id: string;
@@ -1751,6 +2091,246 @@ Return a strict JSON object with this exact structure (no markdown fences around
     });
   });
 
+  // Core Callback Test Dispatcher (supports live HTTP probe + simulated JSON payload dispatch)
+  async function executeSingleCallbackDispatchCore(params: {
+    callbackUrl: string;
+    mode?: 'both' | 'live_probe' | 'simulated_payload';
+    routerName?: string;
+    provider?: string;
+    outcome?: 'complete' | 'terminate' | 'quotafull';
+    respondentId?: string;
+    customPayload?: Record<string, unknown>;
+  }) {
+    const {
+      callbackUrl,
+      mode = 'both',
+      routerName,
+      provider,
+      outcome = 'complete',
+      respondentId,
+      customPayload,
+    } = params;
+
+    if (!callbackUrl || typeof callbackUrl !== 'string' || !callbackUrl.trim()) {
+      throw new Error('callbackUrl is required.');
+    }
+
+    const rawUrl = callbackUrl.trim();
+    const effectiveMode: 'both' | 'live_probe' | 'simulated_payload' =
+      mode === 'live_probe' || mode === 'simulated_payload' ? mode : 'both';
+    const effectiveOutcome: 'complete' | 'terminate' | 'quotafull' =
+      outcome === 'terminate' || outcome === 'quotafull' ? outcome : 'complete';
+
+    const macroMatches =
+      rawUrl.match(/(\{[^}]+\}|\[#[^#]+#\]|%%[^%]+%%|\[RESPID\]|\[RID\]|xxxxx)/gi) || [];
+    const fallbackRid =
+      typeof respondentId === 'string' && respondentId.trim()
+        ? respondentId.trim()
+        : `sim_rid_${Date.now().toString(36)}`;
+
+    // Substitute unresolved macro placeholders safely before live HTTP probe / JSON dispatch
+    const resolvedUrl = rawUrl
+      .replace(/\{NOTCH_STATUS_TOKEN\}/gi, 'sim_notch_tok_84f19a')
+      .replace(
+        /(\{rid\}|\{psid\}|\{id\}|\{uid\}|\{transaction_id\}|\{trans_id\}|\{resid\}|\{participant\}|\{risn\}|\{rvsid\}|\{resp_id\}|\{user_id\}|\{ext_user_id\}|\{sub_id\}|\{ticket\}|\{panelist\}|\{request_uuid\}|\[#[^#]+#\]|%%[^%]+%%|\[RESPID\]|\[RID\]|xxxxx)/gi,
+        encodeURIComponent(fallbackRid)
+      )
+      .replace(/\{pid\}/gi, 'STUDY-9021')
+      .replace(/\{[^}]+\}/g, 'sim_param_val');
+
+    await assertSafeExternalUrl(resolvedUrl);
+
+    const queryParams: Record<string, string> = {};
+    try {
+      const parsed = new URL(resolvedUrl);
+      parsed.searchParams.forEach((v, k) => {
+        queryParams[k] = v;
+      });
+    } catch {
+      // ignore
+    }
+
+    const lowerParams = new Map<string, string>();
+    Object.entries(queryParams).forEach(([k, v]) => lowerParams.set(k.toLowerCase(), v));
+
+    const effectiveRid =
+      lowerParams.get('rid') ||
+      lowerParams.get('psid') ||
+      lowerParams.get('transaction_id') ||
+      lowerParams.get('trans_id') ||
+      lowerParams.get('uid') ||
+      lowerParams.get('id') ||
+      lowerParams.get('resp_id') ||
+      lowerParams.get('user_id') ||
+      lowerParams.get('ext_user_id') ||
+      lowerParams.get('sub_id') ||
+      lowerParams.get('ticket') ||
+      lowerParams.get('panelist') ||
+      lowerParams.get('request_uuid') ||
+      lowerParams.get('resid') ||
+      lowerParams.get('participant') ||
+      lowerParams.get('risn') ||
+      lowerParams.get('rvsid') ||
+      lowerParams.get('pid') ||
+      fallbackRid;
+
+    const detectedToken = lowerParams.get('token') || undefined;
+    const detectedOutcomeCode =
+      lowerParams.get('ris') ||
+      lowerParams.get('rst') ||
+      lowerParams.get('st') ||
+      lowerParams.get('res') ||
+      lowerParams.get('c') ||
+      lowerParams.get('code') ||
+      lowerParams.get('stat') ||
+      lowerParams.get('status') ||
+      lowerParams.get('outcome') ||
+      (effectiveOutcome === 'complete' ? '10' : effectiveOutcome === 'terminate' ? '20' : '40');
+
+    const sentPayload =
+      effectiveMode === 'live_probe'
+        ? null
+        : {
+            event: `router.callback.${effectiveOutcome}`,
+            outcome: effectiveOutcome,
+            statusCode: detectedOutcomeCode,
+            respondentId: effectiveRid,
+            rid: effectiveRid,
+            psid: effectiveRid,
+            pid: lowerParams.get('pid') || undefined,
+            token: detectedToken,
+            provider: typeof provider === 'string' ? provider : 'Survey Router',
+            routerName: typeof routerName === 'string' ? routerName : 'Completion Callback',
+            callbackUrl: rawUrl,
+            resolvedTargetUrl: resolvedUrl,
+            queryParams,
+            timestamp: new Date().toISOString(),
+            simulated: true,
+            ...(customPayload && typeof customPayload === 'object' ? customPayload : {}),
+          };
+
+    const [probeResult, dispatchResult] = await Promise.all([
+      effectiveMode === 'both' || effectiveMode === 'live_probe'
+        ? probeUrlLive(resolvedUrl)
+        : Promise.resolve(null),
+      (effectiveMode === 'both' || effectiveMode === 'simulated_payload') && sentPayload
+        ? dispatchSingleWebhook(resolvedUrl, sentPayload)
+        : Promise.resolve(null),
+    ]);
+
+    const verified = Boolean(
+      (probeResult && probeResult.verified) ||
+        (dispatchResult && dispatchResult.delivered)
+    );
+
+    return {
+      verified,
+      mode: effectiveMode,
+      checkedAt: new Date().toISOString(),
+      originalUrl: rawUrl,
+      resolvedUrl,
+      parameterAudit: {
+        detectedRid: effectiveRid,
+        detectedToken: detectedToken || null,
+        detectedOutcomeCode,
+        paramCount: Object.keys(queryParams).length,
+        hasUnreplacedMacros: macroMatches.length > 0,
+        unreplacedMacros: Array.from(new Set(macroMatches)),
+      },
+      sentPayload,
+      probe: probeResult,
+      dispatch: dispatchResult,
+    };
+  }
+
+  // Single-dispatch endpoint
+  app.post('/api/routers/test-callback-dispatch', async (req, res) => {
+    try {
+      const result = await executeSingleCallbackDispatchCore(req.body || {});
+      return res.json(result);
+    } catch (err) {
+      return res.status(400).json({
+        error: err instanceof Error ? err.message : 'Callback dispatch test failed.',
+        verified: false,
+      });
+    }
+  });
+
+  // Bulk simultaneous callback test dispatcher
+  app.post('/api/routers/batch-callback-dispatch', async (req, res) => {
+    const { items, concurrency = 5 } = req.body || {};
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'items array is required and must not be empty.' });
+    }
+
+    const maxItems = items.slice(0, 150);
+    const poolLimit = Math.max(1, Math.min(15, Number(concurrency) || 5));
+    const startedAt = Date.now();
+
+    const results: any[] = [];
+    for (let i = 0; i < maxItems.length; i += poolLimit) {
+      const chunk = maxItems.slice(i, i + poolLimit);
+      const chunkResults = await Promise.all(
+        chunk.map(async (item: any, idx: number) => {
+          const itemIdx = i + idx;
+          const itemId = item.id || `item_${itemIdx}_${Date.now().toString(36)}`;
+          try {
+            const out = await executeSingleCallbackDispatchCore({
+              callbackUrl: item.callbackUrl,
+              mode: item.mode,
+              routerName: item.routerName,
+              provider: item.provider,
+              outcome: item.outcome,
+              respondentId: item.respondentId,
+              customPayload: item.customPayload,
+            });
+            return {
+              itemId,
+              respondentId: item.respondentId || out.parameterAudit?.detectedRid,
+              outcome: item.outcome || 'complete',
+              success: true,
+              ...out,
+            };
+          } catch (err) {
+            return {
+              itemId,
+              respondentId: item.respondentId || 'unknown',
+              outcome: item.outcome || 'complete',
+              success: false,
+              verified: false,
+              error: err instanceof Error ? err.message : 'Dispatch failed',
+              originalUrl: item.callbackUrl,
+              checkedAt: new Date().toISOString(),
+            };
+          }
+        })
+      );
+      results.push(...chunkResults);
+    }
+
+    const durationMs = Date.now() - startedAt;
+    const verifiedCount = results.filter((r) => r.verified).length;
+    const failedCount = results.length - verifiedCount;
+    const latencies = results
+      .map((r) => r.dispatch?.latencyMs || r.probe?.latencyMs)
+      .filter((l): l is number => typeof l === 'number' && l > 0);
+    const avgLatencyMs =
+      latencies.length > 0
+        ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length)
+        : 0;
+
+    return res.json({
+      results,
+      summary: {
+        total: results.length,
+        verified: verifiedCount,
+        failed: failedCount,
+        avgLatencyMs,
+        durationMs,
+      },
+    });
+  });
+
   // SSRF-safe External Provider Survey Feed Discovery (inspects real JSON/HTML feeds)
   app.post('/api/providers/discover-surveys', async (req, res) => {
     const { url, providerHint } = req.body || {};
@@ -2195,13 +2775,135 @@ Return a strict JSON object with this exact structure (no markdown fences around
     });
   });
 
-  // Vite middleware setup
-  const vite = await createViteServer({
-    server: { middlewareMode: true },
-    appType: 'spa',
+  // Inspect external survey URL safely (SSRF-guarded) to extract provider hints, params, and page title
+  app.post('/api/surveys/inspect-external-url', async (req, res) => {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    if (!rawUrl) {
+      return res.status(400).json({ error: 'Survey URL is required.' });
+    }
+
+    let safeUrl: URL;
+    try {
+      safeUrl = await assertSafeExternalUrl(rawUrl);
+    } catch (err) {
+      return res.status(400).json({
+        error: err instanceof Error ? err.message : 'Invalid or disallowed external URL.',
+      });
+    }
+
+    const hostname = safeUrl.hostname.toLowerCase();
+    const detectedParams: Record<string, string> = {};
+    safeUrl.searchParams.forEach((value, key) => {
+      if (Object.keys(detectedParams).length < 20) {
+        detectedParams[key.slice(0, 40)] = value.slice(0, 200);
+      }
+    });
+
+    const detectProvider = (host: string): string => {
+      if (host.includes('cmix')) return 'CMIX';
+      if (host.includes('qualtrics')) return 'Qualtrics';
+      if (host.includes('docs.google') || host.includes('forms.gle')) return 'Google Forms';
+      if (host.includes('typeform')) return 'Typeform';
+      if (host.includes('surveymonkey')) return 'SurveyMonkey';
+      if (host.includes('cint.com')) return 'Cint';
+      if (host.includes('samplicio') || host.includes('luc.id')) return 'Samplicio';
+      if (host.includes('spectrum')) return 'PureSpectrum';
+      if (host.includes('dynata') || host.includes('dkr') || host.includes('ssi')) return 'Dynata';
+      if (host.includes('alchemer') || host.includes('surveygizmo')) return 'Alchemer';
+      if (host.includes('lumen')) return 'Lumen Research';
+      return 'External Provider';
+    };
+
+    const detectedProvider = detectProvider(hostname);
+    let pageTitle = '';
+    let pageDescription = '';
+    let httpStatus: number | null = null;
+    let httpReachable = false;
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 4500);
+      try {
+        const resp = await fetch(safeUrl.toString(), {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal,
+          headers: {
+            Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+            'User-Agent': 'SurveySource-Studio-Inspector/1.0',
+          },
+        });
+        httpStatus = resp.status;
+        httpReachable = resp.status >= 200 && resp.status < 400;
+        const ctype = (resp.headers.get('content-type') || '').toLowerCase();
+        if (ctype.includes('text/html')) {
+          const text = (await resp.text()).slice(0, 65536);
+          const titleMatch = text.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+          if (titleMatch?.[1]) {
+            pageTitle = titleMatch[1].replace(/\s+/g, ' ').trim().slice(0, 140);
+          }
+          const descMatch =
+            text.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i) ||
+            text.match(/<meta[^>]+content=["']([^"']+)["'][^>]+name=["']description["']/i);
+          if (descMatch?.[1]) {
+            pageDescription = descMatch[1].replace(/\s+/g, ' ').trim().slice(0, 300);
+          }
+        }
+      } finally {
+        clearTimeout(timeout);
+      }
+    } catch {
+      // Non-fatal: many survey endpoints require session cookies or block automated GETs
+    }
+
+    const studyHint =
+      detectedParams.sid ||
+      detectedParams.PID ||
+      detectedParams.pid ||
+      detectedParams.study ||
+      safeUrl.pathname.split('/').filter(Boolean)[0] ||
+      '';
+
+    const suggestedTitle =
+      pageTitle && !/just a moment|attention required|403|404|error|redirect/i.test(pageTitle)
+        ? pageTitle
+        : studyHint
+        ? `${detectedProvider} Study (${studyHint.slice(0, 24)})`
+        : `${detectedProvider} · ${hostname}`;
+
+    const paramKeys = Object.keys(detectedParams);
+    const suggestedDescription =
+      pageDescription ||
+      `External survey linked from ${hostname}${paramKeys.length > 0 ? ` with tracked params: ${paramKeys.join(', ')}` : ''}.`;
+
+    return res.json({
+      valid: true,
+      normalizedUrl: safeUrl.toString(),
+      hostname,
+      detectedProvider,
+      suggestedTitle: suggestedTitle.slice(0, 160),
+      suggestedDescription: suggestedDescription.slice(0, 400),
+      detectedParams,
+      httpReachable,
+      httpStatus,
+    });
   });
 
-  app.use(vite.middlewares);
+  // Frontend delivery setup: serve built production bundle if in production mode and dist exists, otherwise use Vite dev middleware
+  const distPath = path.resolve('dist');
+  const distIndexHtml = path.resolve(distPath, 'index.html');
+  if (process.env.NODE_ENV === 'production' && fs.existsSync(distIndexHtml)) {
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(distIndexHtml);
+    });
+  } else {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
 
   app.listen(port, '0.0.0.0', () => {
     console.log(`Server running at http://localhost:${port}`);

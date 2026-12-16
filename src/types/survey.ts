@@ -14,7 +14,9 @@ export type DataSourceStatus = 'active' | 'paused';
 
 export type CompletionOutcome = 'complete' | 'terminate' | 'quotafull';
 
-export type WorkspaceTab = 'surveys' | 'builder' | 'sources' | 'analytics' | 'jumpers' | 'jumper_studio';
+export type ResponsePriority = 'low' | 'medium' | 'high' | 'urgent';
+
+export type WorkspaceTab = 'surveys' | 'builder' | 'sources' | 'analytics' | 'jumpers' | 'jumper_studio' | 'ai_chat';
 
 export const SCHEMA_LIMITS = {
   TITLE_MAX: 160,
@@ -28,6 +30,9 @@ export const SCHEMA_LIMITS = {
   MAX_TRACKED_PARAMS: 15,
   PARAM_KEY_MAX: 40,
   ID_MAX: 128,
+  MAX_RESPONSE_TAGS: 12,
+  TAG_MAX_LEN: 40,
+  DEPARTMENT_MAX: 60,
   WEBHOOK_RATE_MIN: 1,
   WEBHOOK_RATE_MAX: 600,
   WEBHOOK_BURST_MIN: 1,
@@ -63,6 +68,7 @@ export interface SurveyDoc {
   defaultSourceId: string;
   completionMessage: string;
   redirectUrl: string;
+  externalUrl?: string;
   questions: SurveyQuestion[];
   // Branding & Theme Customization
   themeAccentColor?: string;
@@ -105,7 +111,11 @@ export interface SurveyResponseDoc {
   completionOutcome: CompletionOutcome;
   durationSeconds: number;
   isSample: boolean;
+  priority?: ResponsePriority;
+  department?: string;
+  tags?: string[];
   submittedAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export type UserRole = 'admin' | 'team_admin' | 'moderator' | 'worker' | 'regular_user';

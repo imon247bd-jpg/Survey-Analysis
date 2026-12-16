@@ -2,6 +2,7 @@ import type { User } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getCountFromServer,
   getDoc,
@@ -20,6 +21,7 @@ import {
   type DataSourceDoc,
   type DataSourceStatus,
   type ProviderType,
+  type ResponsePriority,
   type SurveyDoc,
   type SurveyQuestion,
   type SurveyResponseDoc,
@@ -170,36 +172,53 @@ function toMillis(ts: unknown): number {
   return 0;
 }
 
-export async function listUserSurveys(uid: string): Promise<SurveyDoc[]> {
+export async function getSurveyResponseCount(surveyId: string): Promise<number> {
+  const cleanId = surveyId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanId) return 0;
+  try {
+    const countSnap = await getCountFromServer(
+      collection(db, 'surveys', cleanId, 'responses')
+    );
+    return countSnap.data().count;
+  } catch {
+    return 0;
+  }
+}
+
+export async function listUserSurveys(
+  uid: string,
+  limitCount: number = 50
+): Promise<SurveyDoc[]> {
   const path = 'surveys';
   try {
     const q = query(
       collection(db, 'surveys'),
       where('ownerId', '==', uid),
-      limit(100)
+      limit(Math.min(limitCount, 100))
     );
     const snap = await getDocs(q);
     const surveys = snap.docs
       .map((d) => d.data() as SurveyDoc)
       .sort((a, b) => toMillis(b.updatedAt) - toMillis(a.updatedAt));
 
-    // Fetch exact response counts efficiently using server aggregation
+    // Bounded count aggregation: fetch for top 25 surveys to avoid N+1 query storms
+    const topBatch = surveys.slice(0, 25);
     const counts = await Promise.all(
-      surveys.map(async (s) => {
+      topBatch.map(async (s) => {
         try {
           const countSnap = await getCountFromServer(
             collection(db, 'surveys', s.id, 'responses')
           );
           return countSnap.data().count;
         } catch {
-          return 0;
+          return s.responseCount ?? 0;
         }
       })
     );
 
     return surveys.map((s, idx) => ({
       ...s,
-      responseCount: counts[idx] ?? 0,
+      responseCount: idx < counts.length ? counts[idx] : s.responseCount ?? 0,
     }));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
@@ -232,7 +251,7 @@ export async function saveSurvey(
     : makeSafeId('srv');
   const path = `surveys/${surveyId}`;
 
-  const payload = {
+  const payload: SurveyDoc = {
     id: surveyId,
     ownerId: uid,
     title: clampStr(input.title, SCHEMA_LIMITS.TITLE_MAX) || 'Untitled Survey',
@@ -243,6 +262,7 @@ export async function saveSurvey(
       clampStr(input.completionMessage, SCHEMA_LIMITS.COMPLETION_MSG_MAX) ||
       'Thank you for completing this survey.',
     redirectUrl: clampStr(input.redirectUrl, SCHEMA_LIMITS.URL_MAX),
+    externalUrl: clampStr(input.externalUrl || '', SCHEMA_LIMITS.URL_MAX),
     questions: sanitizeQuestions(input.questions),
     themeAccentColor: clampStr(input.themeAccentColor || 'slate', 30),
     themeFont: clampStr(input.themeFont || 'sans', 30),
@@ -263,6 +283,7 @@ export async function saveSurvey(
         defaultSourceId: payload.defaultSourceId,
         completionMessage: payload.completionMessage,
         redirectUrl: payload.redirectUrl,
+        externalUrl: payload.externalUrl || '',
         questions: payload.questions,
         themeAccentColor: payload.themeAccentColor,
         themeFont: payload.themeFont,
@@ -738,12 +759,203 @@ export async function submitSurveyResponse(
   }
 }
 
+export async function batchSubmitSurveyResponses(
+  survey: SurveyDoc,
+  items: Array<{
+    answers: SurveyResponseDoc['answers'];
+    sourceId: string;
+    sourceName: string;
+    routerParams: Record<string, string>;
+    durationSeconds: number;
+    isSample?: boolean;
+  }>
+): Promise<SurveyResponseDoc[]> {
+  const path = `surveys/${survey.id}/responses/batch`;
+  if (!items.length) return [];
+
+  const createdDocs: SurveyResponseDoc[] = [];
+  const CHUNK = 200;
+
+  for (let i = 0; i < items.length; i += CHUNK) {
+    const chunk = items.slice(i, i + CHUNK);
+    const batch = writeBatch(db);
+
+    for (const input of chunk) {
+      const responseId = makeSafeId('rsp');
+      const cleanRouterParams: Record<string, string> = {};
+      Object.entries(input.routerParams || {})
+        .slice(0, 20)
+        .forEach(([k, v]) => {
+          const ck = clampStr(k, 40);
+          const cv = clampStr(String(v), 200);
+          if (ck && cv) cleanRouterParams[ck] = cv;
+        });
+
+      const cleanAnswers: SurveyResponseDoc['answers'] = {};
+      Object.entries(input.answers || {})
+        .slice(0, 60)
+        .forEach(([k, v]) => {
+          if (Array.isArray(v)) {
+            cleanAnswers[k] = v.map((item) => clampStr(String(item), 200)).slice(0, 20);
+          } else if (typeof v === 'number') {
+            cleanAnswers[k] = v;
+          } else {
+            cleanAnswers[k] = clampStr(String(v), 1500);
+          }
+        });
+
+      const payload: SurveyResponseDoc = {
+        id: responseId,
+        surveyId: survey.id,
+        surveyOwnerId: survey.ownerId,
+        answers: cleanAnswers,
+        sourceId: clampStr(input.sourceId, 128) || 'direct',
+        sourceName: clampStr(input.sourceName, 100) || 'Direct Link',
+        routerParams: cleanRouterParams,
+        completionOutcome: 'complete',
+        durationSeconds: Math.max(1, Math.min(86400, Math.round(input.durationSeconds))),
+        isSample: Boolean(input.isSample),
+        submittedAt: serverTimestamp(),
+      };
+
+      batch.set(doc(db, 'surveys', survey.id, 'responses', responseId), payload);
+      createdDocs.push(payload);
+    }
+
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  }
+
+  return createdDocs;
+}
+
 export async function deleteSurveyResponse(surveyId: string, responseId: string): Promise<void> {
   const path = `surveys/${surveyId}/responses/${responseId}`;
   try {
     await deleteDoc(doc(db, 'surveys', surveyId, 'responses', responseId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function sanitizeResponseTags(tags: string[] | undefined): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of tags || []) {
+    const clean = clampStr(raw, SCHEMA_LIMITS.TAG_MAX_LEN);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= SCHEMA_LIMITS.MAX_RESPONSE_TAGS) break;
+  }
+  return out;
+}
+
+export async function updateResponseLabels(
+  surveyId: string,
+  responseId: string,
+  input: {
+    priority?: ResponsePriority | '';
+    department?: string;
+    tags?: string[];
+  }
+): Promise<void> {
+  const cleanSurveyId = surveyId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const cleanRespId = responseId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const path = `surveys/${cleanSurveyId}/responses/${cleanRespId}`;
+  const patch: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+
+  if (input.priority !== undefined) {
+    if (input.priority === '') {
+      patch.priority = deleteField();
+    } else if (['low', 'medium', 'high', 'urgent'].includes(input.priority)) {
+      patch.priority = input.priority;
+    }
+  }
+
+  if (input.department !== undefined) {
+    patch.department = clampStr(input.department, SCHEMA_LIMITS.DEPARTMENT_MAX);
+  }
+
+  if (input.tags !== undefined) {
+    patch.tags = sanitizeResponseTags(input.tags);
+  }
+
+  try {
+    await updateDoc(doc(db, 'surveys', cleanSurveyId, 'responses', cleanRespId), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function batchUpdateResponseLabels(
+  surveyId: string,
+  responseIds: string[],
+  patchInput: {
+    priority?: ResponsePriority | '';
+    department?: string;
+    addTags?: string[];
+    removeTags?: string[];
+  },
+  currentResponses: SurveyResponseDoc[]
+): Promise<void> {
+  const cleanSurveyId = surveyId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const path = `surveys/${cleanSurveyId}/responses/batchLabels`;
+  const respMap = new Map(currentResponses.map((r) => [r.id, r]));
+  const cleanIds = responseIds
+    .map((id) => id.replace(/[^a-zA-Z0-9_-]/g, ''))
+    .filter(Boolean);
+
+  if (cleanIds.length === 0) return;
+
+  const addTagsClean = sanitizeResponseTags(patchInput.addTags);
+  const removeTagSet = new Set(
+    (patchInput.removeTags || []).map((t) => t.trim().toLowerCase()).filter(Boolean)
+  );
+
+  const CHUNK = 200;
+  for (let i = 0; i < cleanIds.length; i += CHUNK) {
+    const slice = cleanIds.slice(i, i + CHUNK);
+    const batch = writeBatch(db);
+
+    for (const respId of slice) {
+      const updatePatch: Record<string, unknown> = {
+        updatedAt: serverTimestamp(),
+      };
+
+      if (patchInput.priority !== undefined) {
+        if (patchInput.priority === '') {
+          updatePatch.priority = deleteField();
+        } else if (['low', 'medium', 'high', 'urgent'].includes(patchInput.priority)) {
+          updatePatch.priority = patchInput.priority;
+        }
+      }
+
+      if (patchInput.department !== undefined) {
+        updatePatch.department = clampStr(patchInput.department, SCHEMA_LIMITS.DEPARTMENT_MAX);
+      }
+
+      if (addTagsClean.length > 0 || removeTagSet.size > 0) {
+        const existing = respMap.get(respId)?.tags || [];
+        const merged = existing.filter((t) => !removeTagSet.has(t.trim().toLowerCase()));
+        updatePatch.tags = sanitizeResponseTags([...merged, ...addTagsClean]);
+      }
+
+      batch.update(doc(db, 'surveys', cleanSurveyId, 'responses', respId), updatePatch);
+    }
+
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
   }
 }
 

@@ -202,6 +202,10 @@
           "type": "string",
           "maxLength": 500
         },
+        "externalUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
         "questions": {
           "type": "array"
         },
@@ -284,7 +288,22 @@
         "isSample": {
           "type": "boolean"
         },
+        "priority": {
+          "type": "string",
+          "enum": ["low", "medium", "high", "urgent"]
+        },
+        "department": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "tags": {
+          "type": "array"
+        },
         "submittedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
           "type": "string",
           "format": "date-time"
         }

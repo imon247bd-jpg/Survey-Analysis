@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Bot, CheckCircle2, Play, Sparkles, X } from 'lucide-react';
 import type { DataSourceDoc, SurveyDoc, SurveyResponseDoc } from '../types/survey';
-import { submitSurveyResponse } from '../lib/firestoreService';
+import { batchSubmitSurveyResponses, submitSurveyResponse } from '../lib/firestoreService';
 
 interface AutoCompleterModalProps {
   survey: SurveyDoc;
@@ -149,20 +149,20 @@ export function AutoCompleterModal({
         }
       }
 
-      // Submit sequentially with progress updates
-      let completed = 0;
-      for (const item of generatedData) {
-        await submitSurveyResponse(survey, {
+      // Submit atomically in batch for high performance and low network latency
+      setProgress(50);
+      await batchSubmitSurveyResponses(
+        survey,
+        generatedData.map((item) => ({
           answers: item.answers,
           sourceId: item.sourceId,
           sourceName: item.sourceName,
           routerParams: item.routerParams,
           durationSeconds: item.durationSeconds,
           isSample: true,
-        });
-        completed += 1;
-        setProgress(Math.round((completed / generatedData.length) * 100));
-      }
+        }))
+      );
+      setProgress(100);
 
       setSuccessCount(generatedData.length);
       onCompleted();

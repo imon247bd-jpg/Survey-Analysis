@@ -4,7 +4,9 @@ import {
   AlertTriangle,
   ArrowRight,
   BarChart3,
+  Check,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Copy,
   Database,
@@ -12,6 +14,7 @@ import {
   ExternalLink,
   FileCheck2,
   FileSpreadsheet,
+  Filter,
   Globe,
   Layers,
   Lightbulb,
@@ -19,8 +22,12 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCw,
   Search,
+  Send,
   ShieldAlert,
+  Sparkles,
+  Trash2,
   Upload,
   Zap,
 } from 'lucide-react';
@@ -46,11 +53,20 @@ import {
 } from '../data/providerSurveysData';
 import { submitSurveyResponse } from '../lib/firestoreService';
 import {
+  applyRespondentMacroToUrl,
+  buildFinalCompletionUrl,
   buildTrackedSurveyUrl,
+  extractCallbackContext,
+  generateBulkRids,
+  generateCsvFromDispatchLogs,
   generateCsvFromProbeTelemetry,
   parseSurveyUrl,
   resolveOutcomeRedirectUrl,
+  RESPONDENT_MACRO_PRESETS,
   triggerCsvDownload,
+  type CallbackDispatchLogEntry,
+  type CompletionModuleTarget,
+  type RidGenerationPattern,
 } from '../lib/urlRouter';
 import { JumperSimulationSandbox } from './JumperSimulationSandbox';
 import { RouterAnalyticsTab } from './RouterAnalyticsTab';
@@ -236,6 +252,7 @@ export type JumperHubTab =
   | 'surveys'
   | 'endpoints'
   | 'routers'
+  | 'bulk_dispatch'
   | 'sandbox'
   | 'analytics'
   | 'e2e'
@@ -258,6 +275,36 @@ interface FeedDiscoveryResponse {
   discoveredLinks: string[];
   note?: string;
   error?: string;
+}
+
+interface CallbackDispatchTestState {
+  loading?: boolean;
+  verified?: boolean;
+  mode?: 'both' | 'live_probe' | 'simulated_payload';
+  checkedAt?: string;
+  originalUrl?: string;
+  resolvedUrl?: string;
+  parameterAudit?: {
+    detectedRid: string;
+    detectedToken: string | null;
+    detectedOutcomeCode: string;
+    paramCount: number;
+    hasUnreplacedMacros: boolean;
+    unreplacedMacros: string[];
+  };
+  sentPayload?: Record<string, unknown> | null;
+  probe?: ProbeResultPayload | null;
+  dispatch?: {
+    delivered: boolean;
+    httpStatus: number;
+    latencyMs: number;
+    responseHeaders?: Record<string, string>;
+    responseBody?: string;
+    responseSnippet?: string;
+    error?: string;
+  } | null;
+  error?: string;
+  expanded?: boolean;
 }
 
 interface JumperHubConsoleProps {
@@ -405,6 +452,86 @@ export function JumperHubConsole({
   const [runningE2E, setRunningE2E] = useState(false);
   const [e2eResult, setE2eResult] = useState<E2ERunResult | null>(null);
 
+  // Smart Completion URL Extraction, Macro Dropdown & Test Dispatch State
+  const [selectedRidParam, setSelectedRidParam] = useState<string>('');
+  const [customTokenOrCallbackUrl, setCustomTokenOrCallbackUrl] = useState<string>('');
+  const [completionModuleTarget, setCompletionModuleTarget] = useState<CompletionModuleTarget>('auto');
+  const [openMacroDropdownKey, setOpenMacroDropdownKey] = useState<string | null>(null);
+  const [customMacroInput, setCustomMacroInput] = useState<string>('');
+  const [dispatchMode, setDispatchMode] = useState<'both' | 'live_probe' | 'simulated_payload'>('both');
+  const [dispatchResults, setDispatchResults] = useState<Record<string, CallbackDispatchTestState>>({});
+
+  useEffect(() => {
+    if (!openMacroDropdownKey) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMacroDropdownKey(null);
+    };
+    const handleOutside = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && !target.closest('[data-macro-dropdown="true"]')) {
+        setOpenMacroDropdownKey(null);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    document.addEventListener('mousedown', handleOutside);
+    return () => {
+      window.removeEventListener('keydown', handleKey);
+      document.removeEventListener('mousedown', handleOutside);
+    };
+  }, [openMacroDropdownKey]);
+
+  // Bulk RID Simulator & Verification History State
+  const [bulkTemplateUrl, setBulkTemplateUrl] = useState<string>(
+    'https://www.samplicio.us/s/ClientCallBack.aspx?RIS=10&RID={RID}&pid=STUDY-9021'
+  );
+  const [bulkCount, setBulkCount] = useState<number>(10);
+  const [bulkPattern, setBulkPattern] = useState<RidGenerationPattern>('uuid');
+  const [bulkPrefix, setBulkPrefix] = useState<string>('RESP');
+  const [bulkOutcome, setBulkOutcome] = useState<'complete' | 'terminate' | 'quotafull'>('complete');
+  const [bulkMode, setBulkMode] = useState<'both' | 'live_probe' | 'simulated_payload'>('both');
+  const [bulkConcurrency, setBulkConcurrency] = useState<number>(8);
+  const [bulkItems, setBulkItems] = useState<CallbackDispatchLogEntry[]>([]);
+  const [bulkDispatching, setBulkDispatching] = useState<boolean>(false);
+  const [bulkProgress, setBulkProgress] = useState<{
+    current: number;
+    total: number;
+    verified: number;
+    failed: number;
+  } | null>(null);
+  const [selectedBulkItemIds, setSelectedBulkItemIds] = useState<Set<string>>(new Set());
+
+  // Global callback verification logs history (stored in localStorage)
+  const [dispatchHistoryLogs, setDispatchHistoryLogs] = useState<CallbackDispatchLogEntry[]>(() => {
+    try {
+      const cached = localStorage.getItem('surveysource_dispatch_history_v1');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed)) return parsed.slice(0, 300);
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        'surveysource_dispatch_history_v1',
+        JSON.stringify(dispatchHistoryLogs.slice(0, 300))
+      );
+    } catch {
+      // ignore
+    }
+  }, [dispatchHistoryLogs]);
+
+  const [historySearchQuery, setHistorySearchQuery] = useState<string>('');
+  const [historyStatusFilter, setHistoryStatusFilter] = useState<'all' | 'verified' | 'failed' | 'pending'>('all');
+  const [historyOutcomeFilter, setHistoryOutcomeFilter] = useState<'all' | 'complete' | 'terminate' | 'quotafull'>('all');
+  const [expandedLogIds, setExpandedLogIds] = useState<Set<string>>(new Set());
+  const [bulkSearchQuery, setBulkSearchQuery] = useState<string>('');
+  const [bulkStatusFilter, setBulkStatusFilter] = useState<'all' | 'verified' | 'failed' | 'pending'>('all');
+
   const query = searchQuery.trim().toLowerCase();
 
   // 1. MATCHING USER DATABASE RECORDS (Always show on top)
@@ -527,6 +654,385 @@ export function JumperHubConsole({
     });
     return `${raw}?${params.toString()}`;
   }, [selectedRouter, genPid, genPsid, genMid, genSid, genSecret]);
+
+  const extractedSearchContext = useMemo(
+    () => extractCallbackContext(searchQuery),
+    [searchQuery]
+  );
+
+  const activeRidCandidate = useMemo(() => {
+    if (!extractedSearchContext || extractedSearchContext.candidates.length === 0) return null;
+    return (
+      extractedSearchContext.candidates.find((c) => c.param === selectedRidParam) ||
+      extractedSearchContext.candidates[0]
+    );
+  }, [extractedSearchContext, selectedRidParam]);
+
+  const instantFinalCompletionUrl = useMemo(() => {
+    if (!extractedSearchContext) return null;
+    return buildFinalCompletionUrl({
+      context: extractedSearchContext,
+      ridOverride: activeRidCandidate?.value,
+      tokenOrCallbackInput: customTokenOrCallbackUrl,
+      moduleTarget: completionModuleTarget,
+    });
+  }, [
+    extractedSearchContext,
+    activeRidCandidate,
+    customTokenOrCallbackUrl,
+    completionModuleTarget,
+  ]);
+
+  const handleCopyWithFeedback = (urlToCopy: string, label = 'URL copied to clipboard!') => {
+    void navigator.clipboard.writeText(urlToCopy);
+    onCopyLink(urlToCopy);
+    setStatusNotice({ ok: true, text: label });
+    setTimeout(() => setStatusNotice(null), 3500);
+  };
+
+  const handleTestCallbackDispatch = async (
+    key: string,
+    callbackUrl: string,
+    opts?: {
+      routerName?: string;
+      provider?: string;
+      respondentId?: string;
+      modeOverride?: 'both' | 'live_probe' | 'simulated_payload';
+    }
+  ) => {
+    if (!callbackUrl || !/^https?:\/\//i.test(callbackUrl)) return;
+    const activeMode = opts?.modeOverride || dispatchMode;
+    setDispatchResults((prev) => ({
+      ...prev,
+      [key]: { ...prev[key], loading: true, error: undefined },
+    }));
+
+    try {
+      const res = await fetch('/api/routers/test-callback-dispatch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          callbackUrl,
+          mode: activeMode,
+          routerName: opts?.routerName,
+          provider: opts?.provider,
+          outcome: 'complete',
+          respondentId: opts?.respondentId || activeRidCandidate?.value || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      setDispatchResults((prev) => ({
+        ...prev,
+        [key]: {
+          loading: false,
+          verified: Boolean(data.verified),
+          mode: data.mode,
+          checkedAt: data.checkedAt,
+          originalUrl: data.originalUrl,
+          resolvedUrl: data.resolvedUrl,
+          parameterAudit: data.parameterAudit,
+          sentPayload: data.sentPayload,
+          probe: data.probe,
+          dispatch: data.dispatch,
+          expanded: true,
+        },
+      }));
+
+      const checkedIso = data.checkedAt || new Date().toISOString();
+      const historyEntry: CallbackDispatchLogEntry = {
+        id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: checkedIso,
+        respondentId:
+          data.parameterAudit?.detectedRid ||
+          opts?.respondentId ||
+          activeRidCandidate?.value ||
+          'SIM_RID',
+        outcome: 'complete',
+        status: data.verified ? 'verified' : 'failed',
+        callbackUrl,
+        resolvedUrl: data.resolvedUrl || callbackUrl,
+        routerName: opts?.routerName || 'Callback Dispatch',
+        provider: opts?.provider || 'Survey Router',
+        mode: activeMode,
+        probeStatus: data.probe?.httpStatus,
+        probeLatencyMs: data.probe?.latencyMs,
+        dispatchStatus: data.dispatch?.httpStatus,
+        dispatchLatencyMs: data.dispatch?.latencyMs,
+        totalLatencyMs: Math.max(data.dispatch?.latencyMs || 0, data.probe?.latencyMs || 0),
+        verified: Boolean(data.verified),
+        error: data.probe?.error || data.dispatch?.error,
+        responseSnippet: data.dispatch?.responseSnippet,
+        sentPayload: data.sentPayload,
+        parameterAudit: data.parameterAudit,
+      };
+      setDispatchHistoryLogs((prev) => [historyEntry, ...prev].slice(0, 300));
+
+      setStatusNotice({
+        ok: Boolean(data.verified),
+        text: data.verified
+          ? `Callback Test Verified (${data.probe ? `Probe HTTP ${data.probe.httpStatus}` : ''}${
+              data.probe && data.dispatch ? ' · ' : ''
+            }${data.dispatch ? `JSON POST HTTP ${data.dispatch.httpStatus}` : ''})`
+          : `Test Dispatch completed (${data.probe?.error || data.dispatch?.error || 'Upstream non-2xx'})`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Callback test dispatch failed';
+      setDispatchResults((prev) => ({
+        ...prev,
+        [key]: {
+          loading: false,
+          verified: false,
+          error: msg,
+          expanded: true,
+        },
+      }));
+      setStatusNotice({ ok: false, text: msg });
+    }
+  };
+
+  const handleGenerateBulkRids = () => {
+    const template = (
+      bulkTemplateUrl ||
+      instantFinalCompletionUrl ||
+      'https://www.samplicio.us/s/ClientCallBack.aspx?RIS=10&RID={RID}&pid=STUDY-9021'
+    ).trim();
+
+    const rids = generateBulkRids({
+      count: bulkCount,
+      pattern: bulkPattern,
+      customPrefix: bulkPrefix,
+    });
+
+    const nowIso = new Date().toISOString();
+    const newItems: CallbackDispatchLogEntry[] = rids.map((rid, idx) => {
+      const parameterizedUrl = applyRespondentMacroToUrl(template, rid);
+      return {
+        id: `bulk_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: nowIso,
+        respondentId: rid,
+        outcome: bulkOutcome,
+        status: 'pending',
+        callbackUrl: parameterizedUrl,
+        resolvedUrl: parameterizedUrl,
+        routerName: selectedRouter?.name || 'Bulk Simulator',
+        provider: selectedRouter?.provider || 'Survey Router',
+        mode: bulkMode,
+        verified: false,
+      };
+    });
+
+    setBulkItems(newItems);
+    setSelectedBulkItemIds(new Set());
+    setStatusNotice({
+      ok: true,
+      text: `Generated ${newItems.length} test RIDs (${bulkPattern}) ready for simulation!`,
+    });
+    setTimeout(() => setStatusNotice(null), 3500);
+  };
+
+  const handleRunBulkDispatch = async (targetItemIds?: string[]) => {
+    if (bulkDispatching) return;
+    const itemsToRun =
+      targetItemIds && targetItemIds.length > 0
+        ? bulkItems.filter((it) => targetItemIds.includes(it.id))
+        : bulkItems;
+
+    if (itemsToRun.length === 0) {
+      setStatusNotice({
+        ok: false,
+        text: 'No items in table to dispatch. Click "Generate RIDs" first.',
+      });
+      setTimeout(() => setStatusNotice(null), 3000);
+      return;
+    }
+
+    setBulkDispatching(true);
+    setBulkProgress({ current: 0, total: itemsToRun.length, verified: 0, failed: 0 });
+
+    setBulkItems((prev) =>
+      prev.map((it) =>
+        itemsToRun.some((x) => x.id === it.id) ? { ...it, status: 'dispatching' } : it
+      )
+    );
+
+    try {
+      const payloadItems = itemsToRun.map((it) => ({
+        id: it.id,
+        callbackUrl: it.callbackUrl,
+        mode: it.mode,
+        outcome: it.outcome,
+        respondentId: it.respondentId,
+        routerName: it.routerName || 'Bulk Simulator',
+        provider: it.provider || 'Survey Router',
+      }));
+
+      const res = await fetch('/api/routers/batch-callback-dispatch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          items: payloadItems,
+          concurrency: bulkConcurrency,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+
+      const resultMap = new Map<string, any>();
+      if (Array.isArray(data.results)) {
+        data.results.forEach((r: any) => resultMap.set(r.itemId, r));
+      }
+
+      let verifiedCount = 0;
+      let failedCount = 0;
+      const completedEntries: CallbackDispatchLogEntry[] = [];
+
+      setBulkItems((prev) =>
+        prev.map((it) => {
+          const result = resultMap.get(it.id);
+          if (!result) return it;
+          const isVer = Boolean(result.verified);
+          if (isVer) verifiedCount++;
+          else failedCount++;
+
+          const updated: CallbackDispatchLogEntry = {
+            ...it,
+            status: isVer ? 'verified' : 'failed',
+            probeStatus: result.probe?.httpStatus,
+            probeLatencyMs: result.probe?.latencyMs,
+            dispatchStatus: result.dispatch?.httpStatus,
+            dispatchLatencyMs: result.dispatch?.latencyMs,
+            totalLatencyMs: Math.max(result.dispatch?.latencyMs || 0, result.probe?.latencyMs || 0),
+            verified: isVer,
+            error: result.error || result.probe?.error || result.dispatch?.error,
+            responseSnippet: result.dispatch?.responseSnippet,
+            sentPayload: result.sentPayload,
+            resolvedUrl: result.resolvedUrl || it.resolvedUrl,
+            timestamp: result.checkedAt || new Date().toISOString(),
+          };
+          completedEntries.push(updated);
+          return updated;
+        })
+      );
+
+      // Save into global history logs
+      setDispatchHistoryLogs((prev) => [...completedEntries, ...prev].slice(0, 300));
+
+      setBulkProgress({
+        current: itemsToRun.length,
+        total: itemsToRun.length,
+        verified: verifiedCount,
+        failed: failedCount,
+      });
+
+      setStatusNotice({
+        ok: verifiedCount > 0,
+        text: `Bulk simulation finished: ${verifiedCount}/${itemsToRun.length} verified (${data.summary?.avgLatencyMs || 0}ms avg latency)`,
+      });
+      setTimeout(() => setStatusNotice(null), 4000);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Bulk dispatch simulation failed';
+      setStatusNotice({ ok: false, text: msg });
+      setBulkItems((prev) =>
+        prev.map((it) =>
+          itemsToRun.some((x) => x.id === it.id) ? { ...it, status: 'failed', error: msg } : it
+        )
+      );
+    } finally {
+      setBulkDispatching(false);
+    }
+  };
+
+  const handleExportHistoryCsv = (logsToExport?: CallbackDispatchLogEntry[]) => {
+    const logs =
+      logsToExport ||
+      (filteredHistoryLogs.length > 0 ? filteredHistoryLogs : dispatchHistoryLogs);
+    if (logs.length === 0) {
+      setStatusNotice({
+        ok: false,
+        text: 'No dispatch logs available to export. Run a callback test or bulk simulation first.',
+      });
+      setTimeout(() => setStatusNotice(null), 3500);
+      return;
+    }
+    const csv = generateCsvFromDispatchLogs(logs);
+    const filename = `jumper_callback_dispatch_history_${new Date().toISOString().slice(0, 10)}.csv`;
+    triggerCsvDownload(filename, csv);
+    setStatusNotice({
+      ok: true,
+      text: `Exported ${logs.length} callback verification logs to CSV!`,
+    });
+    setTimeout(() => setStatusNotice(null), 3500);
+  };
+
+  const handleExportBulkTableCsv = () => {
+    if (bulkItems.length === 0) {
+      setStatusNotice({
+        ok: false,
+        text: 'Bulk simulation table is empty. Click "Generate RIDs" first.',
+      });
+      setTimeout(() => setStatusNotice(null), 3500);
+      return;
+    }
+    const csv = generateCsvFromDispatchLogs(bulkItems);
+    const filename = `bulk_rid_simulation_${new Date().toISOString().slice(0, 10)}.csv`;
+    triggerCsvDownload(filename, csv);
+    setStatusNotice({
+      ok: true,
+      text: `Exported ${bulkItems.length} simulation records to CSV!`,
+    });
+    setTimeout(() => setStatusNotice(null), 3500);
+  };
+
+  const filteredHistoryLogs = useMemo(() => {
+    return dispatchHistoryLogs.filter((log) => {
+      if (historyStatusFilter !== 'all' && log.status !== historyStatusFilter) return false;
+      if (historyOutcomeFilter !== 'all' && log.outcome !== historyOutcomeFilter) return false;
+      if (!historySearchQuery.trim()) return true;
+      const q = historySearchQuery.trim().toLowerCase();
+      return (
+        log.respondentId.toLowerCase().includes(q) ||
+        log.callbackUrl.toLowerCase().includes(q) ||
+        log.routerName.toLowerCase().includes(q) ||
+        log.provider.toLowerCase().includes(q) ||
+        Boolean(log.error && log.error.toLowerCase().includes(q))
+      );
+    });
+  }, [dispatchHistoryLogs, historyStatusFilter, historyOutcomeFilter, historySearchQuery]);
+
+  const filteredBulkItems = useMemo(() => {
+    return bulkItems.filter((item) => {
+      if (bulkStatusFilter !== 'all' && item.status !== bulkStatusFilter) return false;
+      if (!bulkSearchQuery.trim()) return true;
+      const q = bulkSearchQuery.trim().toLowerCase();
+      return (
+        item.respondentId.toLowerCase().includes(q) ||
+        item.callbackUrl.toLowerCase().includes(q) ||
+        Boolean(item.error && item.error.toLowerCase().includes(q))
+      );
+    });
+  }, [bulkItems, bulkStatusFilter, bulkSearchQuery]);
+
+  const bulkSummaryStats = useMemo(() => {
+    const total = bulkItems.length;
+    const verified = bulkItems.filter((it) => it.status === 'verified').length;
+    const failed = bulkItems.filter((it) => it.status === 'failed').length;
+    const pending = bulkItems.filter((it) => it.status === 'pending' || it.status === 'dispatching').length;
+    const latencies = bulkItems
+      .map((it) => it.totalLatencyMs)
+      .filter((l): l is number => typeof l === 'number' && l > 0);
+    const avgLatency =
+      latencies.length > 0
+        ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length)
+        : 0;
+    const rate = total > 0 ? Math.round((verified / total) * 100) : 0;
+    return { total, verified, failed, pending, avgLatency, rate };
+  }, [bulkItems]);
 
   // Real single HTTP probe
   const handleCheckEndpoint = async (endpoint: BaulModuleEndpoint) => {
@@ -1345,6 +1851,349 @@ export function JumperHubConsole({
           />
         </div>
 
+        {instantFinalCompletionUrl && extractedSearchContext && (
+          <div className="bg-emerald-950/40 border border-emerald-500/40 rounded-xl p-4 sm:p-5 space-y-3.5 max-w-4xl">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
+                <Sparkles className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>Smart Final Completion URL Generator ({extractedSearchContext.providerHint})</span>
+              </div>
+              <span className="text-[10px] font-mono bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded">
+                {activeRidCandidate
+                  ? `RID mapped from ${activeRidCandidate.param}`
+                  : 'Complete Outcome Ready'}
+              </span>
+            </div>
+
+            {/* Auto-Detected RID Candidate Chips */}
+            {extractedSearchContext.candidates.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="text-slate-400 mr-1">RID Source Token:</span>
+                {extractedSearchContext.candidates.map((cand) => {
+                  const isActive = activeRidCandidate?.param === cand.param;
+                  return (
+                    <button
+                      key={cand.param}
+                      type="button"
+                      onClick={() => setSelectedRidParam(cand.param)}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded border font-mono text-[11px] cursor-pointer transition-colors ${
+                        isActive
+                          ? 'bg-emerald-400 text-slate-900 border-emerald-300 font-semibold'
+                          : 'bg-slate-800 text-slate-200 border-slate-700 hover:border-slate-500'
+                      }`}
+                      title={cand.label}
+                    >
+                      <span>{cand.param}:</span>
+                      <span className="max-w-[140px] truncate">{cand.value}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Module Template & Optional Notch/Callback Token Bar */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+                  Target Completion Template / Module
+                </label>
+                <select
+                  value={completionModuleTarget}
+                  onChange={(e) => setCompletionModuleTarget(e.target.value as CompletionModuleTarget)}
+                  className="w-full px-3 py-2 text-xs bg-slate-900 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-emerald-400"
+                >
+                  <option value="auto">Auto-Detect Provider Callback</option>
+                  <option value="notch">Notch / Insights.Supply (?token=...&amp;RID=...)</option>
+                  <option value="samplicio">Samplicio / Lucid (ClientCallBack.aspx?RIS=10)</option>
+                  <option value="dkr">SSI-DKR / Dynata (jrouter/complete?rst=1)</option>
+                  <option value="spectrum">PureSpectrum (surveydone?st=21)</option>
+                  <option value="cint">Cint Exchange (Survey/Complete)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+                  Optional Notch / Callback Token or URL
+                </label>
+                <input
+                  type="text"
+                  value={customTokenOrCallbackUrl}
+                  onChange={(e) => setCustomTokenOrCallbackUrl(e.target.value)}
+                  placeholder="Paste status token or https://notch.insights.supply/cb/?token=..."
+                  className="w-full px-3 py-2 text-xs font-mono bg-slate-900 border border-slate-700 rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
+                />
+              </div>
+            </div>
+
+            <div className="bg-slate-900 border border-emerald-500/30 rounded-lg p-3 font-mono text-xs text-emerald-200 break-all select-all">
+              {instantFinalCompletionUrl}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  handleCopyWithFeedback(
+                    instantFinalCompletionUrl,
+                    'Final completion URL copied to clipboard!'
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-900 bg-emerald-400 hover:bg-emerald-300 rounded-lg transition-colors cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Copy Final URL</span>
+              </button>
+
+              {/* Macro Replacement Dropdown */}
+              <div className="relative" data-macro-dropdown="true">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOpenMacroDropdownKey(
+                      openMacroDropdownKey === 'instant_url' ? null : 'instant_url'
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-emerald-200 bg-slate-800 hover:bg-slate-700 border border-emerald-500/40 rounded-lg transition-colors cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copy w/ Macro</span>
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </button>
+                {openMacroDropdownKey === 'instant_url' && (
+                  <div className="absolute left-0 mt-1.5 w-80 bg-white text-slate-900 border border-slate-200 rounded-xl shadow-xl p-2 z-40 space-y-1">
+                    <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+                      <span>Copy Final URL w/ Macro</span>
+                      <button
+                        type="button"
+                        onClick={() => setOpenMacroDropdownKey(null)}
+                        className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                      >
+                        Close
+                      </button>
+                    </div>
+                    {extractedSearchContext.candidates.map((cand) => {
+                      const applied = applyRespondentMacroToUrl(
+                        instantFinalCompletionUrl,
+                        cand.value
+                      );
+                      return (
+                        <button
+                          key={`cand_${cand.param}`}
+                          type="button"
+                          onClick={() => {
+                            handleCopyWithFeedback(
+                              applied,
+                              `Copied final URL with ${cand.param} (${cand.value})`
+                            );
+                            setOpenMacroDropdownKey(null);
+                          }}
+                          className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-emerald-50 flex items-center justify-between gap-2 text-xs cursor-pointer"
+                        >
+                          <span className="font-semibold text-emerald-800">
+                            Extracted {cand.param}
+                          </span>
+                          <code className="font-mono text-[11px] text-emerald-900 bg-emerald-100 px-1.5 py-0.5 rounded max-w-[140px] truncate">
+                            {cand.value}
+                          </code>
+                        </button>
+                      );
+                    })}
+                    {RESPONDENT_MACRO_PRESETS.map((preset) => {
+                      const applied = applyRespondentMacroToUrl(
+                        instantFinalCompletionUrl,
+                        preset.macro
+                      );
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => {
+                            handleCopyWithFeedback(
+                              applied,
+                              `Copied final URL with ${preset.macro}`
+                            );
+                            setOpenMacroDropdownKey(null);
+                          }}
+                          className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 flex items-center justify-between gap-2 text-xs cursor-pointer"
+                        >
+                          <div>
+                            <div className="font-medium text-slate-800">{preset.label}</div>
+                            <div className="text-[10px] text-slate-500">{preset.description}</div>
+                          </div>
+                          <code className="font-mono text-[11px] text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded shrink-0">
+                            {preset.macro}
+                          </code>
+                        </button>
+                      );
+                    })}
+                    <div className="pt-1.5 mt-1 border-t border-slate-100 flex items-center gap-1.5 px-1">
+                      <input
+                        type="text"
+                        value={customMacroInput}
+                        onChange={(e) => setCustomMacroInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && customMacroInput.trim()) {
+                            e.preventDefault();
+                            handleCopyWithFeedback(
+                              applyRespondentMacroToUrl(
+                                instantFinalCompletionUrl,
+                                customMacroInput.trim()
+                              ),
+                              `Copied final URL with custom ID: ${customMacroInput.trim()}`
+                            );
+                            setOpenMacroDropdownKey(null);
+                          }
+                        }}
+                        placeholder="Custom RID or {macro}..."
+                        className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!customMacroInput.trim()) return;
+                          handleCopyWithFeedback(
+                            applyRespondentMacroToUrl(
+                              instantFinalCompletionUrl,
+                              customMacroInput.trim()
+                            ),
+                            `Copied final URL with custom ID: ${customMacroInput.trim()}`
+                          );
+                          setOpenMacroDropdownKey(null);
+                        }}
+                        className="px-2.5 py-1.5 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800 cursor-pointer shrink-0"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Dual-Mode One-Click Test Dispatch */}
+              <div className="inline-flex items-center rounded-lg border border-indigo-400/40 bg-indigo-950/60 overflow-hidden">
+                <select
+                  value={dispatchMode}
+                  onChange={(e) =>
+                    setDispatchMode(
+                      e.target.value as 'both' | 'live_probe' | 'simulated_payload'
+                    )
+                  }
+                  aria-label="Test dispatch verification mode"
+                  className="bg-transparent text-[11px] font-mono text-indigo-200 px-2 py-2 border-r border-indigo-400/30 focus:outline-none cursor-pointer"
+                >
+                  <option value="both" className="bg-slate-900">Probe + JSON</option>
+                  <option value="live_probe" className="bg-slate-900">Live Probe Only</option>
+                  <option value="simulated_payload" className="bg-slate-900">JSON Payload Only</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={dispatchResults['instant_url']?.loading}
+                  onClick={() =>
+                    void handleTestCallbackDispatch('instant_url', instantFinalCompletionUrl, {
+                      routerName: extractedSearchContext.providerHint,
+                      provider: extractedSearchContext.hostname,
+                      respondentId: activeRidCandidate?.value,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 cursor-pointer transition-colors"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>
+                    {dispatchResults['instant_url']?.loading ? 'Testing...' : 'Test Dispatch'}
+                  </span>
+                </button>
+              </div>
+
+              <a
+                href={instantFinalCompletionUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors"
+              >
+                <span>Open in Browser</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
+
+            {/* Inline Test Dispatch Payload & Live Probe Verification Inspector */}
+            {dispatchResults['instant_url'] && !dispatchResults['instant_url'].loading && (
+              <div className="bg-slate-950/90 border border-indigo-500/40 rounded-lg p-3.5 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`px-2 py-0.5 rounded font-mono text-[11px] font-semibold ${
+                        dispatchResults['instant_url'].verified
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-amber-500/20 text-amber-300'
+                      }`}
+                    >
+                      {dispatchResults['instant_url'].verified ? 'VERIFIED' : 'CHECK RESPONSE'}
+                    </span>
+                    {dispatchResults['instant_url'].probe && (
+                      <span className="font-mono text-[11px] text-slate-300">
+                        Live Probe: HTTP {dispatchResults['instant_url'].probe.httpStatus || 'ERR'} ·{' '}
+                        {dispatchResults['instant_url'].probe.latencyMs}ms
+                      </span>
+                    )}
+                    {dispatchResults['instant_url'].dispatch && (
+                      <span className="font-mono text-[11px] text-indigo-300">
+                        JSON POST: HTTP {dispatchResults['instant_url'].dispatch.httpStatus || 'ERR'} ·{' '}
+                        {dispatchResults['instant_url'].dispatch.latencyMs}ms
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDispatchResults((prev) => {
+                        const next = { ...prev };
+                        delete next['instant_url'];
+                        return next;
+                      })
+                    }
+                    className="text-[11px] text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+
+                {dispatchResults['instant_url'].error && (
+                  <p className="font-mono text-[11px] text-amber-300">
+                    {dispatchResults['instant_url'].error}
+                  </p>
+                )}
+
+                {dispatchResults['instant_url'].parameterAudit && (
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-300">
+                    <span>
+                      RID: <strong className="text-emerald-300">{dispatchResults['instant_url'].parameterAudit.detectedRid}</strong>
+                    </span>
+                    <span>
+                      Outcome: <strong className="text-emerald-300">{dispatchResults['instant_url'].parameterAudit.detectedOutcomeCode}</strong>
+                    </span>
+                    {dispatchResults['instant_url'].parameterAudit.detectedToken && (
+                      <span>
+                        Token: <strong className="text-indigo-300">{dispatchResults['instant_url'].parameterAudit.detectedToken}</strong>
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {dispatchResults['instant_url'].sentPayload && (
+                  <pre className="bg-slate-900 border border-slate-800 rounded p-2 text-[10px] font-mono text-emerald-200 overflow-x-auto max-h-36">
+                    {JSON.stringify(dispatchResults['instant_url'].sentPayload, null, 2)}
+                  </pre>
+                )}
+
+                {dispatchResults['instant_url'].dispatch?.responseSnippet && (
+                  <div className="text-[11px] font-mono text-slate-300 break-all">
+                    Upstream Response: {dispatchResults['instant_url'].dispatch.responseSnippet}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {statusNotice && (
           <div
             role="status"
@@ -1809,94 +2658,451 @@ export function JumperHubConsole({
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {matchedUserDatabase.dataSources.map((ds) => (
-                <div
-                  key={ds.id}
-                  className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 hover:border-slate-300 transition-colors"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-[11px] font-semibold text-blue-700 uppercase tracking-wider mb-0.5">
-                        Your Data Source · {ds.providerType}
-                      </p>
-                      <h3 className="font-display text-base font-bold text-slate-900 truncate">
-                        {ds.name}
-                      </h3>
-                      <p className="text-xs text-slate-500 font-mono truncate mt-0.5">
-                        {ds.baseUrl || 'Direct router endpoint'}
-                      </p>
-                    </div>
-                    <span
-                      className={`text-xs font-semibold capitalize shrink-0 ${
-                        ds.status === 'active' ? 'text-emerald-700' : 'text-amber-700'
-                      }`}
-                    >
-                      {ds.status}
-                    </span>
-                  </div>
-
-                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 font-mono text-xs text-slate-700 break-all">
-                    {ds.trackedParams.join(' · ') || 'pid · psid · mid · sid'}
-                  </div>
-
-                  <div className="flex items-center justify-end pt-1">
-                    <button
-                      type="button"
-                      onClick={() => onCopyLink(ds.baseUrl)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
-                    >
-                      <Copy className="w-3 h-3" />
-                      <span>Copy Base URL</span>
-                    </button>
-                  </div>
-                </div>
-              ))}
-
-              {matchedUserDatabase.surveys.map((survey) => (
-                <div
-                  key={survey.id}
-                  className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 hover:border-slate-300 transition-colors"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider mb-0.5">
-                        Your Survey
-                      </p>
-                      <h3 className="font-display text-base font-bold text-slate-900 truncate">
-                        {survey.title}
-                      </h3>
-                      <p className="text-xs text-slate-500 truncate mt-0.5">
-                        {survey.description || 'Custom survey study'}
-                      </p>
-                    </div>
-                    <span
-                      className={`text-xs font-semibold capitalize shrink-0 ${
-                        survey.status === 'published' ? 'text-emerald-700' : 'text-slate-600'
-                      }`}
-                    >
-                      {survey.status}
-                    </span>
-                  </div>
-
-                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 flex items-center justify-between text-xs font-mono tabular-nums">
-                    <span className="text-slate-600">{survey.questions.length} questions</span>
-                    <span className="font-bold text-slate-900">{survey.responseCount ?? 0} responses</span>
-                  </div>
-
-                  <div className="flex items-center justify-end pt-1">
-                    {onOpenSurvey && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenSurvey(survey.id)}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+              {matchedUserDatabase.dataSources.map((ds) => {
+                const dsCompleteUrl = scrubWhiteLabel(
+                  ds.redirectCompleteUrl || ds.callbackUrl || ds.baseUrl,
+                  isAdmin
+                );
+                const dsFinalUrl = activeRidCandidate?.value
+                  ? applyRespondentMacroToUrl(dsCompleteUrl, activeRidCandidate.value)
+                  : dsCompleteUrl;
+                const dsKey = `ds_${ds.id}`;
+                const disp = dispatchResults[dsKey];
+                const isMacroOpen = openMacroDropdownKey === dsKey;
+                return (
+                  <div
+                    key={ds.id}
+                    className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 hover:border-slate-300 transition-colors"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold text-blue-700 uppercase tracking-wider mb-0.5">
+                          Your Data Source · {ds.providerType}
+                        </p>
+                        <h3 className="font-display text-base font-bold text-slate-900 truncate">
+                          {ds.name}
+                        </h3>
+                        <p className="text-xs text-slate-500 font-mono truncate mt-0.5">
+                          {ds.trackedParams.join(' · ') || 'pid · psid · mid · sid'}
+                        </p>
+                      </div>
+                      <span
+                        className={`text-xs font-semibold capitalize shrink-0 ${
+                          ds.status === 'active' ? 'text-emerald-700' : 'text-amber-700'
+                        }`}
                       >
-                        <span>Open Survey</span>
-                        <ArrowRight className="w-3 h-3" />
-                      </button>
+                        {ds.status}
+                      </span>
+                    </div>
+
+                    {/* Generated Final Completion URL with Macro Dropdown & Simulated Test Dispatch */}
+                    <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                          Generated Final Completion URL
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyWithFeedback(ds.baseUrl, 'Base URL copied!')}
+                          className="text-[11px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                        >
+                          Copy Base URL
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <code className="font-mono text-[11px] text-slate-800 break-all flex-1 min-w-0 select-all">
+                          {dsFinalUrl || 'Direct router endpoint'}
+                        </code>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <div className="relative" data-macro-dropdown="true">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOpenMacroDropdownKey(isMacroOpen ? null : dsKey)
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg cursor-pointer"
+                              title="Copy final completion URL with custom respondent ID macro"
+                            >
+                              <Copy className="w-3 h-3" />
+                              <span>Copy w/ Macro</span>
+                              <ChevronDown className="w-3 h-3" />
+                            </button>
+                            {isMacroOpen && (
+                              <div className="absolute right-0 mt-1 w-72 bg-white border border-slate-200 rounded-xl shadow-xl p-1.5 z-40 space-y-1">
+                                <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+                                  <span>Copy Final URL w/ Macro</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setOpenMacroDropdownKey(null)}
+                                    className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                                  >
+                                    Close
+                                  </button>
+                                </div>
+                                {activeRidCandidate && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      handleCopyWithFeedback(
+                                        applyRespondentMacroToUrl(dsCompleteUrl, activeRidCandidate.value),
+                                        `Copied ${ds.name} URL with ${activeRidCandidate.param}`
+                                      );
+                                      setOpenMacroDropdownKey(null);
+                                    }}
+                                    className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-emerald-50 flex items-center justify-between gap-2 text-xs cursor-pointer"
+                                  >
+                                    <span className="font-semibold text-emerald-800">
+                                      Extracted {activeRidCandidate.param}
+                                    </span>
+                                    <code className="font-mono text-[10px] text-emerald-900 bg-emerald-100 px-1.5 py-0.5 rounded max-w-[120px] truncate">
+                                      {activeRidCandidate.value}
+                                    </code>
+                                  </button>
+                                )}
+                                {RESPONDENT_MACRO_PRESETS.map((preset) => (
+                                  <button
+                                    key={preset.id}
+                                    type="button"
+                                    onClick={() => {
+                                      handleCopyWithFeedback(
+                                        applyRespondentMacroToUrl(dsCompleteUrl, preset.macro),
+                                        `Copied ${ds.name} URL with ${preset.macro}`
+                                      );
+                                      setOpenMacroDropdownKey(null);
+                                    }}
+                                    className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-slate-100 flex items-center justify-between gap-2 text-xs cursor-pointer"
+                                  >
+                                    <span className="font-medium text-slate-800">{preset.label}</span>
+                                    <code className="font-mono text-[10px] text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded">
+                                      {preset.macro}
+                                    </code>
+                                  </button>
+                                ))}
+                                <div className="pt-1 border-t border-slate-100 flex items-center gap-1 px-1">
+                                  <input
+                                    type="text"
+                                    value={customMacroInput}
+                                    onChange={(e) => setCustomMacroInput(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter' && customMacroInput.trim()) {
+                                        e.preventDefault();
+                                        handleCopyWithFeedback(
+                                          applyRespondentMacroToUrl(dsCompleteUrl, customMacroInput.trim()),
+                                          `Copied ${ds.name} URL with custom ID`
+                                        );
+                                        setOpenMacroDropdownKey(null);
+                                      }
+                                    }}
+                                    placeholder="Custom ID or {macro}..."
+                                    className="flex-1 min-w-0 px-2 py-1 text-[11px] font-mono border border-slate-200 rounded bg-slate-50 focus:bg-white focus:outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (!customMacroInput.trim()) return;
+                                      handleCopyWithFeedback(
+                                        applyRespondentMacroToUrl(dsCompleteUrl, customMacroInput.trim()),
+                                        `Copied ${ds.name} URL with custom ID`
+                                      );
+                                      setOpenMacroDropdownKey(null);
+                                    }}
+                                    className="px-2 py-1 text-[11px] font-semibold bg-slate-900 text-white rounded cursor-pointer"
+                                  >
+                                    Copy
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          {/^https?:\/\//i.test(dsFinalUrl) && (
+                            <button
+                              type="button"
+                              disabled={disp?.loading}
+                              onClick={() =>
+                                void handleTestCallbackDispatch(dsKey, dsFinalUrl, {
+                                  routerName: ds.name,
+                                  provider: ds.providerType,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg cursor-pointer disabled:opacity-50"
+                              title="One-click simulated callback dispatch & HTTP payload check"
+                            >
+                              <Send className="w-3 h-3" />
+                              <span>{disp?.loading ? 'Testing...' : 'Test Dispatch'}</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {disp && !disp.loading && disp.expanded && (
+                      <div className="bg-slate-900 text-slate-100 rounded-lg p-3 text-[11px] font-mono space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                disp.verified
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : 'bg-amber-500/20 text-amber-300'
+                              }`}
+                            >
+                              {disp.verified ? 'VERIFIED' : 'CHECK'}
+                            </span>
+                            {disp.probe && (
+                              <span className="text-[10px] text-slate-300">
+                                Probe HTTP {disp.probe.httpStatus || 'ERR'} ({disp.probe.latencyMs}ms)
+                              </span>
+                            )}
+                            {disp.dispatch && (
+                              <span className="text-[10px] text-indigo-300">
+                                POST HTTP {disp.dispatch.httpStatus || 'ERR'} ({disp.dispatch.latencyMs}ms)
+                              </span>
+                            )}
+                            {disp.parameterAudit && (
+                              <span className="text-[10px] text-emerald-300">
+                                RID={disp.parameterAudit.detectedRid} · Status={disp.parameterAudit.detectedOutcomeCode}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDispatchResults((prev) => ({
+                                ...prev,
+                                [dsKey]: { ...prev[dsKey], expanded: false },
+                              }))
+                            }
+                            className="text-slate-400 hover:text-white cursor-pointer"
+                          >
+                            Hide
+                          </button>
+                        </div>
+                        {disp.error && <p className="text-[10px] text-amber-300">{disp.error}</p>}
+                        {disp.sentPayload && (
+                          <pre className="bg-slate-950 border border-slate-800 rounded p-2 text-[10px] text-emerald-200 overflow-x-auto max-h-28">
+                            {JSON.stringify(disp.sentPayload, null, 2)}
+                          </pre>
+                        )}
+                        {disp.dispatch?.responseSnippet && (
+                          <div className="text-[10px] text-slate-300 truncate">
+                            Upstream: {disp.dispatch.responseSnippet}
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
+
+              {matchedUserDatabase.surveys.map((survey) => {
+                const linkedSource = survey.defaultSourceId
+                  ? userDataSources.find((d) => d.id === survey.defaultSourceId)
+                  : undefined;
+                const externalCtx = survey.externalUrl
+                  ? extractCallbackContext(survey.externalUrl)
+                  : null;
+                const rawSurveyCompleteUrl = scrubWhiteLabel(
+                  linkedSource?.redirectCompleteUrl ||
+                    linkedSource?.callbackUrl ||
+                    survey.redirectUrl ||
+                    (externalCtx ? buildFinalCompletionUrl({ context: externalCtx }) : '') ||
+                    '',
+                  isAdmin
+                );
+                const resolvedSurveyCompleteUrl =
+                  rawSurveyCompleteUrl && activeRidCandidate?.value
+                    ? applyRespondentMacroToUrl(rawSurveyCompleteUrl, activeRidCandidate.value)
+                    : rawSurveyCompleteUrl;
+                const svKey = `sv_${survey.id}`;
+                const disp = dispatchResults[svKey];
+                const isMacroOpen = openMacroDropdownKey === svKey;
+
+                return (
+                  <div
+                    key={survey.id}
+                    className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 hover:border-slate-300 transition-colors"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider mb-0.5">
+                          Your Survey{linkedSource ? ` · ${linkedSource.providerType}` : ''}
+                        </p>
+                        <h3 className="font-display text-base font-bold text-slate-900 truncate">
+                          {survey.title}
+                        </h3>
+                        <p className="text-xs text-slate-500 truncate mt-0.5">
+                          {survey.description || 'Custom survey study'}
+                        </p>
+                      </div>
+                      <span
+                        className={`text-xs font-semibold capitalize shrink-0 ${
+                          survey.status === 'published' ? 'text-emerald-700' : 'text-slate-600'
+                        }`}
+                      >
+                        {survey.status}
+                      </span>
+                    </div>
+
+                    <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 flex items-center justify-between text-xs font-mono tabular-nums">
+                      <span className="text-slate-600">{survey.questions.length} questions</span>
+                      <span className="font-bold text-slate-900">{survey.responseCount ?? 0} responses</span>
+                    </div>
+
+                    {resolvedSurveyCompleteUrl && (
+                      <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 space-y-2">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 block">
+                          Generated Final Completion URL
+                        </span>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <code className="font-mono text-[11px] text-slate-800 break-all flex-1 min-w-0 select-all">
+                            {resolvedSurveyCompleteUrl}
+                          </code>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="relative" data-macro-dropdown="true">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setOpenMacroDropdownKey(isMacroOpen ? null : svKey)
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-slate-800 bg-white border border-slate-200 hover:bg-slate-100 rounded-md cursor-pointer"
+                              >
+                                <Copy className="w-3 h-3" />
+                                <span>Copy w/ Macro</span>
+                                <ChevronDown className="w-3 h-3" />
+                              </button>
+                              {isMacroOpen && (
+                                <div className="absolute right-0 mt-1 w-72 bg-white border border-slate-200 rounded-xl shadow-xl p-1.5 z-40 space-y-1">
+                                  <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                    Copy Final URL w/ Macro
+                                  </div>
+                                  {RESPONDENT_MACRO_PRESETS.map((preset) => (
+                                    <button
+                                      key={preset.id}
+                                      type="button"
+                                      onClick={() => {
+                                        handleCopyWithFeedback(
+                                          applyRespondentMacroToUrl(rawSurveyCompleteUrl, preset.macro),
+                                          `Copied ${survey.title} completion URL with ${preset.macro}`
+                                        );
+                                        setOpenMacroDropdownKey(null);
+                                      }}
+                                      className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-slate-100 flex items-center justify-between gap-2 text-[11px] cursor-pointer"
+                                    >
+                                      <span className="font-medium text-slate-800">{preset.label}</span>
+                                      <code className="font-mono text-[10px] text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded">
+                                        {preset.macro}
+                                      </code>
+                                    </button>
+                                  ))}
+                                  <div className="pt-1 border-t border-slate-100 flex items-center gap-1 px-1">
+                                    <input
+                                      type="text"
+                                      value={customMacroInput}
+                                      onChange={(e) => setCustomMacroInput(e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter' && customMacroInput.trim()) {
+                                          e.preventDefault();
+                                          handleCopyWithFeedback(
+                                            applyRespondentMacroToUrl(
+                                              rawSurveyCompleteUrl,
+                                              customMacroInput.trim()
+                                            ),
+                                            `Copied ${survey.title} URL with custom ID`
+                                          );
+                                          setOpenMacroDropdownKey(null);
+                                        }
+                                      }}
+                                      placeholder="Custom ID or {macro}..."
+                                      className="flex-1 min-w-0 px-2 py-1 text-[11px] font-mono border border-slate-200 rounded bg-slate-50"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (!customMacroInput.trim()) return;
+                                        handleCopyWithFeedback(
+                                          applyRespondentMacroToUrl(
+                                            rawSurveyCompleteUrl,
+                                            customMacroInput.trim()
+                                          ),
+                                          `Copied ${survey.title} URL with custom ID`
+                                        );
+                                        setOpenMacroDropdownKey(null);
+                                      }}
+                                      className="px-2 py-1 text-[11px] font-semibold bg-slate-900 text-white rounded cursor-pointer"
+                                    >
+                                      Copy
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+
+                            {/^https?:\/\//i.test(resolvedSurveyCompleteUrl) && (
+                              <button
+                                type="button"
+                                disabled={disp?.loading}
+                                onClick={() =>
+                                  void handleTestCallbackDispatch(svKey, resolvedSurveyCompleteUrl, {
+                                    routerName: survey.title,
+                                    provider: linkedSource?.providerType || 'Survey Study',
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md cursor-pointer disabled:opacity-50"
+                              >
+                                <Send className="w-3 h-3" />
+                                <span>{disp?.loading ? 'Testing...' : 'Test Dispatch'}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {disp && !disp.loading && disp.expanded && (
+                      <div className="bg-slate-900 text-slate-100 rounded-lg p-2.5 text-[11px] font-mono space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className={disp.verified ? 'text-emerald-300' : 'text-amber-300'}>
+                            {disp.verified ? 'VERIFIED' : 'CHECK'} ·
+                            {disp.probe ? ` Probe ${disp.probe.httpStatus}` : ''} ·
+                            {disp.dispatch ? ` POST ${disp.dispatch.httpStatus}` : ''}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDispatchResults((prev) => ({
+                                ...prev,
+                                [svKey]: { ...prev[svKey], expanded: false },
+                              }))
+                            }
+                            className="text-slate-400 hover:text-white cursor-pointer"
+                          >
+                            Hide
+                          </button>
+                        </div>
+                        {disp.sentPayload && (
+                          <pre className="bg-slate-950 border border-slate-800 rounded p-2 text-[10px] text-emerald-200 overflow-x-auto max-h-24">
+                            {JSON.stringify(disp.sentPayload, null, 2)}
+                          </pre>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-end pt-1">
+                      {onOpenSurvey && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenSurvey(survey.id)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                        >
+                          <span>Open Survey</span>
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -2193,8 +3399,27 @@ export function JumperHubConsole({
                   {matchedEndpoints.map((ep) => {
                     const isChecking = checkingEndpointId === ep.id;
                     const badge = formatProbeBadge(ep);
+                    const matchedRouterForEp = visibleRouters.find(
+                      (r) =>
+                        r.baulModuleUrl === ep.fullUrl ||
+                        r.baseUrl === ep.fullUrl ||
+                        r.provider.toLowerCase() === ep.provider.toLowerCase()
+                    );
+                    const epCompleteTpl = scrubWhiteLabel(
+                      matchedRouterForEp?.outputs.find((o) =>
+                        o.outcome.toLowerCase().includes('complete')
+                      )?.urlTemplate || `${ep.fullUrl}?status=complete&psid={psid}`,
+                      isAdmin
+                    );
+                    const epResolvedComplete = activeRidCandidate?.value
+                      ? applyRespondentMacroToUrl(epCompleteTpl, activeRidCandidate.value)
+                      : epCompleteTpl;
+                    const epKey = `ep_${ep.id}`;
+                    const epDisp = dispatchResults[epKey];
+                    const isEpMacroOpen = openMacroDropdownKey === epKey;
+
                     return (
-                      <tr key={ep.id} className="hover:bg-slate-50 transition-colors">
+                      <tr key={ep.id} className="hover:bg-slate-50 transition-colors align-top">
                         <td className="py-3 px-4 whitespace-nowrap">
                           <span
                             className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono font-semibold border ${badge.cls}`}
@@ -2203,6 +3428,17 @@ export function JumperHubConsole({
                             <span className={`w-1.5 h-1.5 rounded-full ${badge.dotCls}`} />
                             <span>{badge.label}</span>
                           </span>
+                          {epDisp && !epDisp.loading && (
+                            <span
+                              className={`mt-1 block text-[10px] font-mono font-semibold ${
+                                epDisp.verified ? 'text-emerald-700' : 'text-amber-700'
+                              }`}
+                            >
+                              {epDisp.verified
+                                ? `Dispatch OK (${epDisp.dispatch?.httpStatus ?? epDisp.probe?.httpStatus ?? 200})`
+                                : `Dispatch ${epDisp.dispatch?.httpStatus || epDisp.probe?.httpStatus || 'ERR'}`}
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 px-4">
                           <span className="font-semibold text-slate-900 block">{ep.name}</span>
@@ -2218,10 +3454,39 @@ export function JumperHubConsole({
                             <span className="truncate">{ep.fullUrl.replace(/^https?:\/\/(www\.)?/i, '')}</span>
                             <ExternalLink className="w-3 h-3 shrink-0" />
                           </a>
+                          <span className="text-[10px] font-mono text-slate-500 block truncate max-w-xs mt-0.5">
+                            Complete: {epResolvedComplete}
+                          </span>
                           {ep.error && (
                             <span className="text-[10px] font-mono text-red-700 block truncate max-w-xs">
                               {ep.error}
                             </span>
+                          )}
+                          {epDisp && !epDisp.loading && epDisp.expanded && (
+                            <div className="mt-2 bg-slate-900 text-slate-100 rounded p-2 text-[10px] font-mono space-y-1 max-w-sm">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className={epDisp.verified ? 'text-emerald-300' : 'text-amber-300'}>
+                                  {epDisp.verified ? 'VERIFIED' : 'CHECK'} · RID={epDisp.parameterAudit?.detectedRid || '—'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDispatchResults((prev) => ({
+                                      ...prev,
+                                      [epKey]: { ...prev[epKey], expanded: false },
+                                    }))
+                                  }
+                                  className="text-slate-400 hover:text-white cursor-pointer"
+                                >
+                                  Hide
+                                </button>
+                              </div>
+                              {epDisp.sentPayload && (
+                                <pre className="bg-slate-950 border border-slate-800 rounded p-1.5 text-[10px] text-emerald-200 overflow-x-auto max-h-24">
+                                  {JSON.stringify(epDisp.sentPayload, null, 2)}
+                                </pre>
+                              )}
+                            </div>
                           )}
                         </td>
                         <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{ep.category}</td>
@@ -2233,6 +3498,98 @@ export function JumperHubConsole({
                         </td>
                         <td className="py-3 px-4 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5 justify-end">
+                            <div className="relative" data-macro-dropdown="true">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setOpenMacroDropdownKey(isEpMacroOpen ? null : epKey)
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded cursor-pointer"
+                                title="Copy final completion URL with custom respondent ID macro"
+                              >
+                                <Copy className="w-3 h-3" />
+                                <span>Macro</span>
+                                <ChevronDown className="w-3 h-3" />
+                              </button>
+                              {isEpMacroOpen && (
+                                <div className="absolute right-0 mt-1 w-72 bg-white border border-slate-200 rounded-xl shadow-xl p-1.5 z-40 space-y-1 text-left">
+                                  <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                    Copy Final URL w/ Macro
+                                  </div>
+                                  {RESPONDENT_MACRO_PRESETS.map((preset) => (
+                                    <button
+                                      key={preset.id}
+                                      type="button"
+                                      onClick={() => {
+                                        handleCopyWithFeedback(
+                                          applyRespondentMacroToUrl(epCompleteTpl, preset.macro),
+                                          `Copied ${ep.name} complete URL with ${preset.macro}`
+                                        );
+                                        setOpenMacroDropdownKey(null);
+                                      }}
+                                      className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-slate-100 flex items-center justify-between gap-2 text-[11px] cursor-pointer"
+                                    >
+                                      <span className="font-medium text-slate-800">{preset.label}</span>
+                                      <code className="font-mono text-[10px] text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded">
+                                        {preset.macro}
+                                      </code>
+                                    </button>
+                                  ))}
+                                  <div className="pt-1 border-t border-slate-100 flex items-center gap-1 px-1">
+                                    <input
+                                      type="text"
+                                      value={customMacroInput}
+                                      onChange={(e) => setCustomMacroInput(e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter' && customMacroInput.trim()) {
+                                          e.preventDefault();
+                                          handleCopyWithFeedback(
+                                            applyRespondentMacroToUrl(epCompleteTpl, customMacroInput.trim()),
+                                            `Copied ${ep.name} complete URL with custom ID`
+                                          );
+                                          setOpenMacroDropdownKey(null);
+                                        }
+                                      }}
+                                      placeholder="Custom ID or {macro}..."
+                                      className="flex-1 min-w-0 px-2 py-1 text-[11px] font-mono border border-slate-200 rounded bg-slate-50"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (!customMacroInput.trim()) return;
+                                        handleCopyWithFeedback(
+                                          applyRespondentMacroToUrl(epCompleteTpl, customMacroInput.trim()),
+                                          `Copied ${ep.name} complete URL with custom ID`
+                                        );
+                                        setOpenMacroDropdownKey(null);
+                                      }}
+                                      className="px-2 py-1 text-[11px] font-semibold bg-slate-900 text-white rounded cursor-pointer"
+                                    >
+                                      Copy
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+
+                            {/^https?:\/\//i.test(epResolvedComplete) && (
+                              <button
+                                type="button"
+                                disabled={epDisp?.loading}
+                                onClick={() =>
+                                  void handleTestCallbackDispatch(epKey, epResolvedComplete, {
+                                    routerName: ep.name,
+                                    provider: ep.provider,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded cursor-pointer disabled:opacity-50"
+                                title="One-click simulated test dispatch to verify callback payload"
+                              >
+                                <Send className="w-3 h-3" />
+                                <span>{epDisp?.loading ? 'Testing...' : 'Test Dispatch'}</span>
+                              </button>
+                            )}
+
                             <button
                               type="button"
                               disabled={isChecking}
@@ -2385,26 +3742,233 @@ export function JumperHubConsole({
                   {/* Output / Exit Redirects */}
                   <div className="space-y-1.5">
                     <span className="text-xs font-bold text-slate-800 block">
-                      Exit Redirect Templates:
+                      Exit Redirect Templates &amp; Instant Dispatch Verification:
                     </span>
-                    <div className="space-y-1 text-xs">
-                      {router.outputs.slice(0, 2).map((out) => {
+                    <div className="space-y-1.5 text-xs">
+                      {router.outputs.slice(0, 2).map((out, outIdx) => {
                         const cleanTpl = scrubWhiteLabel(out.urlTemplate, isAdmin);
+                        const isCompleteRow =
+                          outIdx === 0 || out.outcome.toLowerCase().includes('complete');
+                        const resolvedTpl =
+                          isCompleteRow && activeRidCandidate?.value
+                            ? applyRespondentMacroToUrl(cleanTpl, activeRidCandidate.value)
+                            : cleanTpl;
+                        const rowKey = `router_${router.id}_${outIdx}`;
+                        const isMacroOpen = openMacroDropdownKey === rowKey;
+                        const disp = dispatchResults[rowKey];
+
                         return (
-                          <div
-                            key={out.outcome}
-                            className="bg-slate-50 border border-slate-100 rounded-md p-2 flex items-center justify-between gap-2 font-mono"
-                          >
-                            <span className="font-semibold text-slate-800 shrink-0">{out.outcome}:</span>
-                            <span className="text-[11px] text-slate-600 truncate">{cleanTpl}</span>
-                            <button
-                              type="button"
-                              onClick={() => onCopyLink(cleanTpl)}
-                              className="p-1 text-slate-400 hover:text-slate-900 cursor-pointer shrink-0"
-                              title="Copy exit redirect template"
-                            >
-                              <Copy className="w-3.5 h-3.5" />
-                            </button>
+                          <div key={out.outcome} className="space-y-1.5">
+                            <div className="bg-slate-50 border border-slate-100 rounded-md p-2 flex flex-wrap items-center justify-between gap-2 font-mono">
+                              <div className="flex items-center gap-2 min-w-0 flex-1">
+                                <span className="font-semibold text-slate-800 shrink-0">
+                                  {out.outcome}:
+                                </span>
+                                <span className="text-[11px] text-slate-600 truncate">
+                                  {resolvedTpl}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0 font-sans">
+                                {isCompleteRow && (
+                                  <>
+                                    <div className="relative" data-macro-dropdown="true">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setOpenMacroDropdownKey(isMacroOpen ? null : rowKey)
+                                        }
+                                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-100 cursor-pointer"
+                                        title="Copy final completion URL with custom respondent ID macro"
+                                      >
+                                        <Copy className="w-3 h-3" />
+                                        <span>Copy w/ Macro</span>
+                                        <ChevronDown className="w-3 h-3" />
+                                      </button>
+                                      {isMacroOpen && (
+                                        <div className="absolute right-0 mt-1 w-72 bg-white border border-slate-200 rounded-xl shadow-xl p-1.5 z-40 space-y-1">
+                                          <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+                                            <span>Copy Final URL w/ Macro</span>
+                                            <button
+                                              type="button"
+                                              onClick={() => setOpenMacroDropdownKey(null)}
+                                              className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                                            >
+                                              Close
+                                            </button>
+                                          </div>
+                                          {activeRidCandidate && (
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                handleCopyWithFeedback(
+                                                  applyRespondentMacroToUrl(
+                                                    cleanTpl,
+                                                    activeRidCandidate.value
+                                                  ),
+                                                  `Copied ${displayName} Complete URL with ${activeRidCandidate.param}`
+                                                );
+                                                setOpenMacroDropdownKey(null);
+                                              }}
+                                              className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-emerald-50 flex items-center justify-between gap-2 text-[11px] cursor-pointer"
+                                            >
+                                              <span className="font-semibold text-emerald-800">
+                                                Extracted {activeRidCandidate.param}
+                                              </span>
+                                              <code className="font-mono text-[10px] text-emerald-900 bg-emerald-100 px-1.5 py-0.5 rounded max-w-[120px] truncate">
+                                                {activeRidCandidate.value}
+                                              </code>
+                                            </button>
+                                          )}
+                                          {RESPONDENT_MACRO_PRESETS.map((preset) => (
+                                            <button
+                                              key={preset.id}
+                                              type="button"
+                                              onClick={() => {
+                                                handleCopyWithFeedback(
+                                                  applyRespondentMacroToUrl(cleanTpl, preset.macro),
+                                                  `Copied ${displayName} URL with ${preset.macro}`
+                                                );
+                                                setOpenMacroDropdownKey(null);
+                                              }}
+                                              className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-slate-100 flex items-center justify-between gap-2 text-[11px] cursor-pointer"
+                                            >
+                                              <span className="font-medium text-slate-800">
+                                                {preset.label}
+                                              </span>
+                                              <code className="font-mono text-[10px] text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded">
+                                                {preset.macro}
+                                              </code>
+                                            </button>
+                                          ))}
+                                          <div className="pt-1 border-t border-slate-100 flex items-center gap-1 px-1">
+                                            <input
+                                              type="text"
+                                              value={customMacroInput}
+                                              onChange={(e) => setCustomMacroInput(e.target.value)}
+                                              onKeyDown={(e) => {
+                                                if (e.key === 'Enter' && customMacroInput.trim()) {
+                                                  e.preventDefault();
+                                                  handleCopyWithFeedback(
+                                                    applyRespondentMacroToUrl(
+                                                      cleanTpl,
+                                                      customMacroInput.trim()
+                                                    ),
+                                                    `Copied ${displayName} URL with custom ID`
+                                                  );
+                                                  setOpenMacroDropdownKey(null);
+                                                }
+                                              }}
+                                              placeholder="Custom ID or {macro}..."
+                                              className="flex-1 min-w-0 px-2 py-1 text-[11px] font-mono border border-slate-200 rounded bg-slate-50"
+                                            />
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                if (!customMacroInput.trim()) return;
+                                                handleCopyWithFeedback(
+                                                  applyRespondentMacroToUrl(
+                                                    cleanTpl,
+                                                    customMacroInput.trim()
+                                                  ),
+                                                  `Copied ${displayName} URL with custom ID`
+                                                );
+                                                setOpenMacroDropdownKey(null);
+                                              }}
+                                              className="px-2 py-1 text-[11px] font-semibold bg-slate-900 text-white rounded cursor-pointer"
+                                            >
+                                              Copy
+                                            </button>
+                                          </div>
+                                        </div>
+                                      )}
+                                    </div>
+                                    {/^https?:\/\//i.test(resolvedTpl) && (
+                                      <button
+                                        type="button"
+                                        disabled={disp?.loading}
+                                        onClick={() =>
+                                          void handleTestCallbackDispatch(rowKey, resolvedTpl, {
+                                            routerName: displayName,
+                                            provider: displayProvider,
+                                          })
+                                        }
+                                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded cursor-pointer disabled:opacity-50"
+                                        title="Execute live probe & simulated JSON completion payload dispatch"
+                                      >
+                                        <Send className="w-3 h-3" />
+                                        <span>{disp?.loading ? 'Testing...' : 'Test Dispatch'}</span>
+                                      </button>
+                                    )}
+                                  </>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyWithFeedback(resolvedTpl, 'Exit URL copied!')}
+                                  className="p-1 text-slate-400 hover:text-slate-900 cursor-pointer shrink-0"
+                                  title="Copy exit redirect URL"
+                                >
+                                  <Copy className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {disp && !disp.loading && disp.expanded && (
+                              <div className="bg-slate-900 text-slate-100 rounded-md p-2.5 text-[11px] font-mono space-y-1.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                        disp.verified
+                                          ? 'bg-emerald-500/20 text-emerald-300'
+                                          : 'bg-amber-500/20 text-amber-300'
+                                      }`}
+                                    >
+                                      {disp.verified ? 'VERIFIED' : 'CHECK'}
+                                    </span>
+                                    {disp.probe && (
+                                      <span className="text-[10px] text-slate-300">
+                                        Probe HTTP {disp.probe.httpStatus || 'ERR'} ({disp.probe.latencyMs}ms)
+                                      </span>
+                                    )}
+                                    {disp.dispatch && (
+                                      <span className="text-[10px] text-indigo-300">
+                                        POST HTTP {disp.dispatch.httpStatus || 'ERR'} ({disp.dispatch.latencyMs}ms)
+                                      </span>
+                                    )}
+                                    {disp.parameterAudit && (
+                                      <span className="text-[10px] text-emerald-300">
+                                        RID={disp.parameterAudit.detectedRid} · Status={disp.parameterAudit.detectedOutcomeCode}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setDispatchResults((prev) => ({
+                                        ...prev,
+                                        [rowKey]: { ...prev[rowKey], expanded: false },
+                                      }))
+                                    }
+                                    className="text-[10px] text-slate-400 hover:text-white cursor-pointer"
+                                  >
+                                    Hide
+                                  </button>
+                                </div>
+                                {disp.error && (
+                                  <p className="text-[10px] text-amber-300">{disp.error}</p>
+                                )}
+                                {disp.sentPayload && (
+                                  <pre className="bg-slate-950 border border-slate-800 rounded p-2 text-[10px] text-emerald-200 overflow-x-auto max-h-28">
+                                    {JSON.stringify(disp.sentPayload, null, 2)}
+                                  </pre>
+                                )}
+                                {disp.dispatch?.responseSnippet && (
+                                  <p className="text-[10px] text-slate-300 truncate">
+                                    Response: {disp.dispatch.responseSnippet}
+                                  </p>
+                                )}
+                              </div>
+                            )}
                           </div>
                         );
                       })}

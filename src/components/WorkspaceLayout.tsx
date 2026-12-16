@@ -3,6 +3,7 @@ import type { User } from 'firebase/auth';
 import {
   BarChart3,
   Bell,
+  Bot,
   FileSpreadsheet,
   GitBranch,
   LogOut,
@@ -46,6 +47,7 @@ const BASE_NAV_ITEMS: { id: WorkspaceTab; label: string; icon: React.ComponentTy
   { id: 'jumper_studio', label: 'Jumper Studio', icon: SlidersHorizontal },
   { id: 'jumpers', label: 'Router Hub', icon: Zap },
   { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+  { id: 'ai_chat', label: 'Gemini AI Chat', icon: Bot },
 ];
 
 export function WorkspaceLayout({

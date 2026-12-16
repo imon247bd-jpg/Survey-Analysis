@@ -429,6 +429,9 @@ export function generateCsvFromResponses(
     'Submitted At (UTC)',
     'Data Source',
     'Outcome',
+    'Priority',
+    'Department',
+    'Custom Tags',
     'Duration (s)',
     'pid',
     'psid',
@@ -451,6 +454,9 @@ export function generateCsvFromResponses(
       formatTimestampIso(resp.submittedAt),
       resp.sourceName || 'Direct Link',
       resp.completionOutcome,
+      resp.priority || '',
+      resp.department || '',
+      (resp.tags || []).join('; '),
       resp.durationSeconds,
       rp.pid || '',
       rp.psid || '',
@@ -536,3 +542,391 @@ export function triggerCsvDownload(filename: string, csvContent: string): void {
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
 }
+
+export interface CallbackDispatchLogEntry {
+  id: string;
+  timestamp: string;
+  respondentId: string;
+  outcome: 'complete' | 'terminate' | 'quotafull';
+  status: 'pending' | 'dispatching' | 'verified' | 'failed';
+  callbackUrl: string;
+  resolvedUrl: string;
+  routerName: string;
+  provider: string;
+  mode: 'both' | 'live_probe' | 'simulated_payload';
+  probeStatus?: number;
+  probeLatencyMs?: number;
+  dispatchStatus?: number;
+  dispatchLatencyMs?: number;
+  totalLatencyMs?: number;
+  verified: boolean;
+  error?: string;
+  responseSnippet?: string;
+  sentPayload?: Record<string, unknown> | null;
+  parameterAudit?: {
+    detectedRid: string;
+    detectedToken: string | null;
+    detectedOutcomeCode: string;
+    paramCount?: number;
+  };
+}
+
+export function generateCsvFromDispatchLogs(logs: CallbackDispatchLogEntry[]): string {
+  const headers = [
+    'Log ID',
+    'Timestamp (ISO)',
+    'Respondent ID (RID)',
+    'Outcome',
+    'Verification Status',
+    'Mode',
+    'Probe HTTP Status',
+    'Probe Latency (ms)',
+    'JSON POST HTTP Status',
+    'JSON POST Latency (ms)',
+    'Total Latency (ms)',
+    'Router / Source',
+    'Provider',
+    'Target Callback URL',
+    'Resolved Probe URL',
+    'Error / Response Snippet',
+    'Sent Payload',
+  ];
+
+  const headerRow = headers.map(escapeCsvCell).join(',');
+  const rows = logs.map((log) => {
+    const rowValues = [
+      log.id,
+      formatTimestampIso(log.timestamp),
+      log.respondentId,
+      log.outcome,
+      log.status.toUpperCase(),
+      log.mode,
+      log.probeStatus !== undefined && log.probeStatus !== null ? log.probeStatus : '',
+      log.probeLatencyMs !== undefined && log.probeLatencyMs !== null ? log.probeLatencyMs : '',
+      log.dispatchStatus !== undefined && log.dispatchStatus !== null ? log.dispatchStatus : '',
+      log.dispatchLatencyMs !== undefined && log.dispatchLatencyMs !== null ? log.dispatchLatencyMs : '',
+      log.totalLatencyMs !== undefined && log.totalLatencyMs !== null ? log.totalLatencyMs : '',
+      log.routerName || '',
+      log.provider || '',
+      log.callbackUrl,
+      log.resolvedUrl || '',
+      log.error || log.responseSnippet || '',
+      log.sentPayload ? JSON.stringify(log.sentPayload) : '',
+    ];
+    return rowValues.map(escapeCsvCell).join(',');
+  });
+
+  return `\uFEFF${[headerRow, ...rows].join('\r\n')}`;
+}
+
+export type RidGenerationPattern =
+  | 'uuid'
+  | 'sequential'
+  | 'timestamp'
+  | 'hex'
+  | 'custom_prefix';
+
+export function generateBulkRids(options: {
+  count: number;
+  pattern: RidGenerationPattern;
+  customPrefix?: string;
+  startIndex?: number;
+}): string[] {
+  const count = Math.max(1, Math.min(250, options.count || 10));
+  const rids: string[] = [];
+  const start = options.startIndex || 1;
+  const rawPrefix = (options.customPrefix || 'RESP').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  const prefix = rawPrefix || 'RESP';
+
+  for (let i = 0; i < count; i++) {
+    const idx = start + i;
+    if (options.pattern === 'uuid') {
+      if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        rids.push(crypto.randomUUID());
+      } else {
+        const rnd = Array.from(
+          typeof crypto !== 'undefined' && crypto.getRandomValues
+            ? crypto.getRandomValues(new Uint8Array(16))
+            : Array.from({ length: 16 }, () => Math.floor(Math.random() * 256))
+        );
+        rnd[6] = (rnd[6] & 0x0f) | 0x40;
+        rnd[8] = (rnd[8] & 0x3f) | 0x80;
+        const hex = rnd.map((b) => b.toString(16).padStart(2, '0')).join('');
+        rids.push(
+          `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+        );
+      }
+    } else if (options.pattern === 'sequential') {
+      rids.push(`${prefix}_${String(idx).padStart(4, '0')}`);
+    } else if (options.pattern === 'timestamp') {
+      const ts = Date.now().toString(36);
+      const randPart = Math.random().toString(36).slice(2, 6);
+      rids.push(`${prefix}_${ts}_${randPart}_${idx}`);
+    } else if (options.pattern === 'hex') {
+      const arr =
+        typeof crypto !== 'undefined' && crypto.getRandomValues
+          ? crypto.getRandomValues(new Uint8Array(8))
+          : Array.from({ length: 8 }, () => Math.floor(Math.random() * 256));
+      rids.push(
+        Array.from(arr)
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('')
+      );
+    } else {
+      rids.push(`${prefix}_${idx}`);
+    }
+  }
+  return rids;
+}
+
+export interface RespondentMacroPreset {
+  id: string;
+  label: string;
+  macro: string;
+  description: string;
+}
+
+export const RESPONDENT_MACRO_PRESETS: RespondentMacroPreset[] = [
+  { id: 'curly_rid', label: 'Standard {RID}', macro: '{RID}', description: 'Samplicio / Lucid / Notch macro' },
+  { id: 'curly_psid', label: 'Survey {psid}', macro: '{psid}', description: 'Dynata / Baul SIS2 panelist session' },
+  { id: 'curly_id', label: 'Cint {id}', macro: '{id}', description: 'Cint Exchange panelist ID macro' },
+  { id: 'bracket_hash', label: 'CMIX / SSI [#rid#]', macro: '[#rid#]', description: 'Bracket-hash respondent token' },
+  { id: 'percent_rid', label: 'Decipher %%RID%%', macro: '%%RID%%', description: 'Double-percent macro format' },
+  { id: 'square_respid', label: 'Panel [RESPID]', macro: '[RESPID]', description: 'Square-bracket respondent macro' },
+  { id: 'curly_txn', label: 'Spectrum {transaction_id}', macro: '{transaction_id}', description: 'PureSpectrum transaction token' },
+];
+
+export interface RespondentIdCandidate {
+  param: string;
+  value: string;
+  label: string;
+}
+
+export interface ExtractedCallbackContext {
+  rawUrl: string;
+  hostname: string;
+  providerHint: string;
+  candidates: RespondentIdCandidate[];
+  primaryRid: string;
+  detectedToken: string;
+  isNotchTemplate: boolean;
+  allParams: Record<string, string>;
+}
+
+const RID_CANDIDATE_PRIORITY: { key: string; label: string }[] = [
+  { key: 'pid', label: 'PID (Participant ID)' },
+  { key: 'rid', label: 'RID (Respondent ID)' },
+  { key: 'resid', label: 'resid (DKR / Decipher ID)' },
+  { key: 'psid', label: 'psid (Panelist Session ID)' },
+  { key: 'participant', label: 'participant (Lumen ID)' },
+  { key: 'transaction_id', label: 'transaction_id (Spectrum)' },
+  { key: 'risn', label: 'RISN (Spectrum2)' },
+  { key: 'rvsid', label: 'RVSID (Spectrum2)' },
+  { key: 'sid', label: 'sid (Survey Session ID)' },
+  { key: 'uid', label: 'uid (User ID)' },
+  { key: 'id', label: 'id (Respondent ID)' },
+];
+
+export function extractCallbackContext(rawUrl: string): ExtractedCallbackContext | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || (!trimmed.startsWith('http://') && !trimmed.startsWith('https://') && !trimmed.includes('?'))) {
+    return null;
+  }
+
+  const allParams: Record<string, string> = {};
+  let hostname = '';
+
+  try {
+    const u = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
+    hostname = u.hostname.toLowerCase();
+    u.searchParams.forEach((v, k) => {
+      allParams[k] = v;
+    });
+  } catch {
+    const parts = trimmed.split('?');
+    if (parts[1]) {
+      const sp = new URLSearchParams(parts[1]);
+      sp.forEach((v, k) => {
+        allParams[k] = v;
+      });
+    }
+  }
+
+  const lowerLookup = new Map<string, { origKey: string; val: string }>();
+  Object.entries(allParams).forEach(([k, v]) => {
+    lowerLookup.set(k.toLowerCase(), { origKey: k, val: v.trim() });
+  });
+
+  const candidates: RespondentIdCandidate[] = [];
+  for (const spec of RID_CANDIDATE_PRIORITY) {
+    const hit = lowerLookup.get(spec.key);
+    if (hit && hit.val && !/^x{3,}$/i.test(hit.val)) {
+      candidates.push({
+        param: hit.origKey,
+        value: hit.val,
+        label: spec.label,
+      });
+    }
+  }
+
+  const tokenHit = lowerLookup.get('token');
+  const detectedToken = tokenHit?.val || '';
+  const isNotchTemplate = hostname.includes('notch.insights.supply');
+
+  const hay = `${hostname} ${trimmed}`.toLowerCase();
+  let providerHint = 'Custom Router';
+  if (isNotchTemplate) providerHint = 'Notch / Samplicio Callback';
+  else if (hay.includes('cmix.com')) providerHint = 'CMIX Survey';
+  else if (hay.includes('researchresults.com') || hay.includes('dkr') || hay.includes('ssisurveys')) providerHint = 'SSI-DKR / Dynata';
+  else if (hay.includes('lumen-research.com')) providerHint = 'Lumen / Samplicio';
+  else if (hay.includes('samplicio.us') || hay.includes('lucid')) providerHint = 'Samplicio / Lucid';
+  else if (hay.includes('spectrum')) providerHint = 'PureSpectrum';
+  else if (hay.includes('cint.com')) providerHint = 'Cint Exchange';
+  else if (hay.includes('qualtrics')) providerHint = 'Qualtrics XM';
+
+  return {
+    rawUrl: trimmed,
+    hostname,
+    providerHint,
+    candidates,
+    primaryRid: candidates[0]?.value || '',
+    detectedToken,
+    isNotchTemplate,
+    allParams,
+  };
+}
+
+export function applyRespondentMacroToUrl(urlTemplate: string, replacement: string): string {
+  const cleanRep = replacement.trim();
+  if (!urlTemplate) return '';
+  if (!cleanRep) return urlTemplate;
+
+  const macroRegex =
+    /(\{rid\}|\{psid\}|\{id\}|\{uid\}|\{transaction_id\}|\{trans_id\}|\{resid\}|\{participant\}|\{risn\}|\{rvsid\}|\{resp_id\}|\{user_id\}|\{ext_user_id\}|\{sub_id\}|\{ticket\}|\{panelist\}|\{request_uuid\}|\[#[^#]+#\]|%%[^%]+%%|\[RESPID\]|\[RID\]|xxxxx)/gi;
+
+  if (macroRegex.test(urlTemplate)) {
+    return urlTemplate.replace(macroRegex, cleanRep);
+  }
+
+  try {
+    const u = new URL(urlTemplate.startsWith('http') ? urlTemplate : `https://${urlTemplate}`);
+    const respondentKeys = [
+      'RID',
+      'rid',
+      'psid',
+      'transaction_id',
+      'trans_id',
+      'uid',
+      'id',
+      'resp_id',
+      'user_id',
+      'ext_user_id',
+      'sub_id',
+      'ticket',
+      'panelist',
+      'request_uuid',
+      'resid',
+      'participant',
+      'risn',
+      'rvsid',
+    ];
+    const matchedKey = respondentKeys.find((k) => u.searchParams.has(k));
+    u.searchParams.set(matchedKey || 'RID', cleanRep);
+
+    // Preserve readable macros like {RID} / [#rid#] / %%RID%% instead of percent-encoding delimiters
+    const built = u.toString();
+    if (/^[\{\[%]/.test(cleanRep) || /[\{\}%]$/.test(cleanRep)) {
+      return built.split(encodeURIComponent(cleanRep)).join(cleanRep);
+    }
+    return built;
+  } catch {
+    const sep = urlTemplate.includes('?') ? '&' : '?';
+    return `${urlTemplate}${sep}RID=${cleanRep}`;
+  }
+}
+
+export type CompletionModuleTarget =
+  | 'auto'
+  | 'notch'
+  | 'samplicio'
+  | 'dkr'
+  | 'spectrum'
+  | 'cint';
+
+export function buildFinalCompletionUrl(options: {
+  context: ExtractedCallbackContext;
+  ridOverride?: string;
+  tokenOrCallbackInput?: string;
+  moduleTarget?: CompletionModuleTarget;
+}): string {
+  const { context, ridOverride, tokenOrCallbackInput, moduleTarget = 'auto' } = options;
+  const rid = (ridOverride !== undefined ? ridOverride : context.primaryRid) || '{RID}';
+
+  const tokenRaw = (tokenOrCallbackInput || context.detectedToken || '').trim();
+  let extractedToken = tokenRaw;
+  let customCallbackBase = '';
+
+  if (tokenRaw.startsWith('http://') || tokenRaw.startsWith('https://')) {
+    try {
+      const cbUrl = new URL(tokenRaw);
+      const tParam = cbUrl.searchParams.get('token');
+      if (tParam) extractedToken = tParam;
+      customCallbackBase = `${cbUrl.origin}${cbUrl.pathname}`;
+    } catch {
+      // ignore malformed URL fallback
+    }
+  }
+
+  let effectiveMode = moduleTarget;
+  if (effectiveMode === 'auto') {
+    if (context.isNotchTemplate || extractedToken || customCallbackBase.includes('notch.insights.supply')) {
+      effectiveMode = 'notch';
+    } else if (
+      context.hostname.includes('samplicio.us') ||
+      context.hostname.includes('lumen-research.com') ||
+      Boolean(context.allParams.PID || context.allParams.SUPPLIER_ID)
+    ) {
+      effectiveMode = extractedToken ? 'notch' : 'samplicio';
+    } else if (
+      context.hostname.includes('researchresults.com') ||
+      context.hostname.includes('dkr') ||
+      context.hostname.includes('ssisurveys') ||
+      Boolean(context.allParams.resid)
+    ) {
+      effectiveMode = 'dkr';
+    } else if (context.hostname.includes('spectrum') || Boolean(context.allParams.transaction_id)) {
+      effectiveMode = 'spectrum';
+    } else if (context.hostname.includes('cint.com')) {
+      effectiveMode = 'cint';
+    } else {
+      effectiveMode = 'samplicio';
+    }
+  }
+
+  if (effectiveMode === 'notch') {
+    const base = customCallbackBase || 'https://notch.insights.supply/cb/';
+    const tok = extractedToken || '{NOTCH_STATUS_TOKEN}';
+    return `${base}?token=${tok}&RID=${rid}`;
+  }
+
+  if (effectiveMode === 'dkr') {
+    return `https://dkr1.ssisurveys.com/jrouter/complete?rst=1&psid=${rid}`;
+  }
+
+  if (effectiveMode === 'spectrum') {
+    return `https://spectrumsurveys.com/surveydone?st=21&transaction_id=${rid}`;
+  }
+
+  if (effectiveMode === 'cint') {
+    return `https://s.cint.com/Survey/Complete?id=${rid}&status=complete`;
+  }
+
+  // Default / Samplicio
+  const pid =
+    context.allParams.PID ||
+    context.allParams.pid ||
+    context.allParams.project_id ||
+    'STUDY-9021';
+  return `https://www.samplicio.us/s/ClientCallBack.aspx?RIS=10&RID=${rid}&pid=${pid}`;
+}
+

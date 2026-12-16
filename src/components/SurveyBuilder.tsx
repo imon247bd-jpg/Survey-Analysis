@@ -42,6 +42,7 @@ interface SurveyBuilderProps {
     defaultSourceId: string;
     completionMessage: string;
     redirectUrl: string;
+    externalUrl?: string;
     questions: SurveyQuestion[];
     themeAccentColor: string;
     themeFont: string;
@@ -141,9 +142,12 @@ export function SurveyBuilder({
     initialSurvey?.completionMessage || 'Thank you for completing this survey.'
   );
   const [redirectUrl, setRedirectUrl] = useState(initialSurvey?.redirectUrl || '');
+  const [externalUrl, setExternalUrl] = useState(initialSurvey?.externalUrl || '');
   const [questions, setQuestions] = useState<SurveyQuestion[]>(
     initialSurvey?.questions && initialSurvey.questions.length > 0
       ? initialSurvey.questions
+      : initialSurvey?.externalUrl
+      ? []
       : [createDefaultQuestion('multiple_choice')]
   );
 
@@ -307,8 +311,8 @@ export function SurveyBuilder({
       setSaveError('Please enter a survey title before saving.');
       return;
     }
-    if (questions.length === 0) {
-      setSaveError('Add at least one question before saving.');
+    if (!externalUrl.trim() && questions.length === 0) {
+      setSaveError('Add at least one question or provide an External Survey URL before saving.');
       return;
     }
 
@@ -324,6 +328,7 @@ export function SurveyBuilder({
         defaultSourceId,
         completionMessage,
         redirectUrl,
+        externalUrl: externalUrl.trim(),
         questions,
         themeAccentColor,
         themeFont,
@@ -357,16 +362,19 @@ export function SurveyBuilder({
     setPreviewSubmitted(true);
   };
 
-  const accentBgClass =
-    themeAccentColor === 'indigo'
-      ? 'bg-indigo-600 hover:bg-indigo-700'
-      : themeAccentColor === 'emerald'
-      ? 'bg-emerald-600 hover:bg-emerald-700'
-      : themeAccentColor === 'rose'
-      ? 'bg-rose-600 hover:bg-rose-700'
-      : themeAccentColor === 'amber'
-      ? 'bg-amber-600 hover:bg-amber-700'
-      : 'bg-slate-900 hover:bg-slate-800';
+  const isHexColor = (c: string) => typeof c === 'string' && c.startsWith('#');
+  const accentStyle = isHexColor(themeAccentColor) ? { backgroundColor: themeAccentColor } : undefined;
+  const accentBgClass = isHexColor(themeAccentColor)
+    ? 'hover:opacity-90'
+    : themeAccentColor === 'indigo'
+    ? 'bg-indigo-600 hover:bg-indigo-700'
+    : themeAccentColor === 'emerald'
+    ? 'bg-emerald-600 hover:bg-emerald-700'
+    : themeAccentColor === 'rose'
+    ? 'bg-rose-600 hover:bg-rose-700'
+    : themeAccentColor === 'amber'
+    ? 'bg-amber-600 hover:bg-amber-700'
+    : 'bg-slate-900 hover:bg-slate-800';
 
   const fontClass =
     themeFont === 'display'
@@ -468,6 +476,7 @@ export function SurveyBuilder({
             type="button"
             onClick={() => handlePersist('published')}
             disabled={saving}
+            style={accentStyle}
             className={`px-4 py-2 text-sm font-semibold text-white rounded-lg transition-colors whitespace-nowrap cursor-pointer ${accentBgClass}`}
           >
             {status === 'published' && savedSurvey ? 'Update & Keep Live' : 'Publish Survey'}
@@ -509,6 +518,7 @@ export function SurveyBuilder({
               href={liveShareUrl}
               target="_blank"
               rel="noopener noreferrer"
+              style={accentStyle}
               className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white rounded-lg transition-colors whitespace-nowrap ${accentBgClass}`}
             >
               <span>Open Live Survey</span>
@@ -589,9 +599,9 @@ export function SurveyBuilder({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Accent Color
+                  Accent Color & Brand Palette
                 </label>
-                <div className="grid grid-cols-5 gap-2">
+                <div className="grid grid-cols-5 gap-2 mb-2.5">
                   {ACCENT_COLORS.map((col) => (
                     <button
                       key={col.id}
@@ -604,6 +614,23 @@ export function SurveyBuilder({
                       aria-label={col.label}
                     />
                   ))}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={isHexColor(themeAccentColor) ? themeAccentColor : '#2563eb'}
+                    onChange={(e) => setThemeAccentColor(e.target.value)}
+                    className="w-8 h-8 rounded-lg border border-slate-200 cursor-pointer p-0.5 bg-white shrink-0"
+                    title="Pick custom hex color"
+                  />
+                  <input
+                    type="text"
+                    maxLength={7}
+                    value={themeAccentColor}
+                    onChange={(e) => setThemeAccentColor(e.target.value)}
+                    placeholder="#2563eb or preset name"
+                    className="flex-1 px-3 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-lg text-slate-900"
+                  />
                 </div>
               </div>
 
@@ -626,16 +653,43 @@ export function SurveyBuilder({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Header Logo URL (Optional)
+                  Company Logo & Preset Picker
                 </label>
-                <input
-                  type="url"
-                  maxLength={SCHEMA_LIMITS.URL_MAX}
-                  value={logoUrl}
-                  onChange={(e) => setLogoUrl(e.target.value)}
-                  placeholder="https://example.com/logo.png"
-                  className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400"
-                />
+                <div className="space-y-2">
+                  <input
+                    type="url"
+                    maxLength={SCHEMA_LIMITS.URL_MAX}
+                    value={logoUrl}
+                    onChange={(e) => setLogoUrl(e.target.value)}
+                    placeholder="https://example.com/logo.png"
+                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400"
+                  />
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      { label: 'TechPulse', url: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=150&auto=format&fit=crop&q=80' },
+                      { label: 'Acme Corp', url: 'https://images.unsplash.com/photo-1620712943543-bcc4688e7485?w=150&auto=format&fit=crop&q=80' },
+                      { label: 'Nova Global', url: 'https://images.unsplash.com/photo-1557683316-973673baf926?w=150&auto=format&fit=crop&q=80' },
+                    ].map((p) => (
+                      <button
+                        key={p.label}
+                        type="button"
+                        onClick={() => setLogoUrl(p.url)}
+                        className="px-2.5 py-1 text-[11px] font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md cursor-pointer transition-colors"
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                    {logoUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setLogoUrl('')}
+                        className="px-2 py-1 text-[11px] font-medium text-red-600 hover:bg-red-50 rounded-md cursor-pointer transition-colors"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -704,6 +758,23 @@ export function SurveyBuilder({
                 />
                 <p className="text-[11px] text-slate-500 mt-1">
                   Supports tokens like {'{pid}'}, {'{psid}'}, {'{mid}'}, {'{sid}'}.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  External Survey URL (Optional)
+                </label>
+                <input
+                  type="url"
+                  maxLength={SCHEMA_LIMITS.URL_MAX}
+                  value={externalUrl}
+                  onChange={(e) => setExternalUrl(e.target.value)}
+                  placeholder="https://survey.cmix.com/..."
+                  className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-400"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  When set, respondents are routed to this external survey link with tracked URL params.
                 </p>
               </div>
             </div>

@@ -51,6 +51,7 @@ import { TeamRolesModal } from './components/TeamRolesModal';
 import { JumperHubConsole, type JumperHubTab } from './components/JumperHubConsole';
 import { JumperStudioDashboard } from './components/JumperStudioDashboard';
 import { GlobalSearchBar } from './components/GlobalSearchBar';
+import { GeminiChatWidget } from './components/GeminiChatWidget';
 
 function AppWorkspace() {
   const [authReady, setAuthReady] = useState(false);
@@ -229,6 +230,8 @@ function AppWorkspace() {
       ? isAdmin
         ? 'Workspace / Baul.app Jumper & Router Hub'
         : 'Workspace / Router Hub & E2E Studio'
+      : activeTab === 'ai_chat'
+      ? 'Workspace / Gemini AI Chat & Baul.app Search'
       : 'Workspace / Analytics & Export';
 
   return (
@@ -297,6 +300,12 @@ function AppWorkspace() {
           userRole={userRole}
           isAdmin={isAdmin}
           onCreateSurvey={handleNewSurvey}
+          onSaveExternalSurvey={async (payload) => {
+            const saved = await saveSurvey(user.uid, payload);
+            await refreshWorkspace(user.uid);
+            showToast(`External survey "${saved.title}" added.`);
+            return saved;
+          }}
           onLoadStarterPack={handleLoadStarterPack}
           onOpenProviderSurveys={() => {
             setJumperInitialTab('surveys');
@@ -452,6 +461,7 @@ function AppWorkspace() {
       {activeTab === 'analytics' && (
         <AnalyticsDashboard
           surveys={surveys}
+          dataSources={dataSources}
           selectedSurveyId={analyticsSurveyId}
           userRole={userRole}
           token={token}
@@ -463,6 +473,10 @@ function AppWorkspace() {
           }}
           onOpenSurveys={() => setActiveTab('surveys')}
         />
+      )}
+
+      {activeTab === 'ai_chat' && (
+        <GeminiChatWidget />
       )}
 
       {showWebhooksModal && (

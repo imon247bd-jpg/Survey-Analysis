@@ -8,16 +8,18 @@ import {
   Download,
   ExternalLink,
   FilePlus2,
+  Link2,
   Pencil,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { ROLE_DEFINITIONS, type DataSourceDoc, type SurveyDoc, type SurveyStatus, type UserRole } from '../types/survey';
+import { ROLE_DEFINITIONS, type DataSourceDoc, type SurveyDoc, type SurveyQuestion, type SurveyStatus, type UserRole } from '../types/survey';
 import { PRIMARY_ADMIN_EMAIL } from '../lib/firestoreService';
 import { buildTrackedSurveyUrl, formatDateShort } from '../lib/urlRouter';
 import { AutoCompleterModal } from './AutoCompleterModal';
+import { ExternalSurveyModal } from './ExternalSurveyModal';
 import { LiveActivityTicker } from './LiveActivityTicker';
 import { BaulSyncConsoleWidget } from './BaulSyncConsoleWidget';
 
@@ -30,6 +32,19 @@ interface SurveysListProps {
   userRole?: UserRole;
   isAdmin?: boolean;
   onCreateSurvey: () => void;
+  onSaveExternalSurvey?: (payload: {
+    title: string;
+    description: string;
+    status: SurveyStatus;
+    defaultSourceId: string;
+    completionMessage: string;
+    redirectUrl: string;
+    externalUrl: string;
+    questions: SurveyQuestion[];
+    themeAccentColor: string;
+    themeFont: string;
+    logoUrl: string;
+  }) => Promise<SurveyDoc>;
   onLoadStarterPack: () => void;
   onOpenProviderSurveys?: () => void;
   onEditSurvey: (survey: SurveyDoc) => void;
@@ -55,6 +70,7 @@ export function SurveysList({
   userRole = 'regular_user',
   isAdmin: isAdminProp,
   onCreateSurvey,
+  onSaveExternalSurvey,
   onLoadStarterPack,
   onOpenProviderSurveys,
   onEditSurvey,
@@ -75,6 +91,9 @@ export function SurveysList({
 
   // Auto-Completer Modal State
   const [completerSurvey, setCompleterSurvey] = useState<SurveyDoc | null>(null);
+
+  // External URL Survey Modal State
+  const [showExternalModal, setShowExternalModal] = useState(false);
 
   const sourceMap = useMemo(() => {
     const map = new Map<string, DataSourceDoc>();
@@ -145,6 +164,16 @@ export function SurveysList({
 
         {canManageSurveys && (
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {onSaveExternalSurvey && (
+              <button
+                type="button"
+                onClick={() => setShowExternalModal(true)}
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Link2 className="w-4 h-4 text-indigo-600" />
+                <span>Add External Survey (URL)</span>
+              </button>
+            )}
             {onOpenProviderSurveys && (
               <button
                 type="button"
@@ -229,6 +258,16 @@ export function SurveysList({
                 <FilePlus2 className="w-4 h-4" />
                 <span>Create Blank Survey</span>
               </button>
+              {onSaveExternalSurvey && (
+                <button
+                  type="button"
+                  onClick={() => setShowExternalModal(true)}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+                >
+                  <Link2 className="w-4 h-4 text-indigo-600" />
+                  <span>Add External Survey (URL)</span>
+                </button>
+              )}
               {onOpenProviderSurveys && (
                 <button
                   type="button"
@@ -295,13 +334,26 @@ export function SurveysList({
                   return (
                     <tr key={survey.id} className="hover:bg-slate-50/70 transition-colors">
                       <td className="py-3.5 px-5 min-w-[240px]">
-                        <button
-                          type="button"
-                          onClick={() => onEditSurvey(survey)}
-                          className="font-medium text-slate-900 hover:underline text-left cursor-pointer"
-                        >
-                          {survey.title}
-                        </button>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => onEditSurvey(survey)}
+                            className="font-medium text-slate-900 hover:underline text-left cursor-pointer"
+                          >
+                            {survey.title}
+                          </button>
+                          {survey.externalUrl && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-mono text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded">
+                              <Link2 className="w-3 h-3" />
+                              External URL
+                            </span>
+                          )}
+                        </div>
+                        {survey.externalUrl && (
+                          <p className="text-[11px] font-mono text-slate-500 truncate max-w-md mt-0.5">
+                            {survey.externalUrl}
+                          </p>
+                        )}
                         {survey.description && (
                           <p className="text-xs text-slate-500 truncate max-w-md mt-0.5">
                             {survey.description}
@@ -521,6 +573,15 @@ export function SurveysList({
           onCompleted={() => {
             onRefreshWorkspace();
           }}
+        />
+      )}
+
+      {/* Add External Survey Modal */}
+      {showExternalModal && onSaveExternalSurvey && (
+        <ExternalSurveyModal
+          dataSources={dataSources}
+          onSaveExternalSurvey={onSaveExternalSurvey}
+          onClose={() => setShowExternalModal(false)}
         />
       )}
     </div>

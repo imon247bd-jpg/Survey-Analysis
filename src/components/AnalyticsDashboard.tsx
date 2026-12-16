@@ -6,15 +6,40 @@ import {
   orderBy,
   query,
 } from 'firebase/firestore';
-import { Bot, CheckSquare, Download, Filter, Grid, RotateCcw, Search, Sparkles, Trash2, Users } from 'lucide-react';
+import {
+  Bot,
+  Building2,
+  Calendar,
+  CheckSquare,
+  Download,
+  Filter,
+  Flag,
+  Grid,
+  Plus,
+  RotateCcw,
+  Search,
+  Sparkles,
+  Tag,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
 import {
   ROLE_DEFINITIONS,
+  SCHEMA_LIMITS,
+  type CompletionOutcome,
+  type DataSourceDoc,
+  type ResponsePriority,
   type SurveyDoc,
   type SurveyQuestion,
   type SurveyResponseDoc,
   type UserRole,
 } from '../types/survey';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  batchUpdateResponseLabels,
+  updateResponseLabels,
+} from '../lib/firestoreService';
 import {
   formatDateShort,
   formatTimestampIso,
@@ -26,6 +51,7 @@ import { ContactsTasksPanel } from './ContactsTasksPanel';
 
 interface AnalyticsDashboardProps {
   surveys: SurveyDoc[];
+  dataSources?: DataSourceDoc[];
   selectedSurveyId: string;
   userRole?: UserRole;
   token?: string | null;
@@ -42,8 +68,54 @@ interface SentimentResult {
   keyThemes: { theme: string; sentiment: 'positive' | 'neutral' | 'negative'; count: number }[];
 }
 
+const PRIORITY_META: Record<
+  ResponsePriority,
+  { label: string; badgeClass: string; selectClass: string }
+> = {
+  urgent: {
+    label: 'Urgent',
+    badgeClass: 'bg-rose-50 text-rose-800 border-rose-200',
+    selectClass: 'text-rose-800 bg-rose-50 border-rose-200',
+  },
+  high: {
+    label: 'High',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+    selectClass: 'text-amber-800 bg-amber-50 border-amber-200',
+  },
+  medium: {
+    label: 'Medium',
+    badgeClass: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+    selectClass: 'text-indigo-800 bg-indigo-50 border-indigo-200',
+  },
+  low: {
+    label: 'Low',
+    badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
+    selectClass: 'text-slate-700 bg-slate-50 border-slate-200',
+  },
+};
+
+const DEPARTMENT_PRESETS = [
+  'Product',
+  'Engineering',
+  'Research & Ops',
+  'Customer Success',
+  'Marketing',
+  'Sales',
+  'Executive',
+];
+
+const QUICK_TAG_PRESETS = [
+  'Bug',
+  'Feature Request',
+  'UX Friction',
+  'Pricing',
+  'Praise',
+  'Follow-up',
+];
+
 export function AnalyticsDashboard({
   surveys,
+  dataSources = [],
   selectedSurveyId,
   userRole = 'regular_user',
   token,
@@ -62,8 +134,13 @@ export function AnalyticsDashboard({
   const [sentimentError, setSentimentError] = useState<string | null>(null);
 
   // Advanced Filtering State
-  const [sourceFilter, setSourceFilter] = useState<string>('all');
-  const [dateRangePreset, setDateRangePreset] = useState<'all' | '7d' | '30d' | 'custom'>('all');
+  const [selectedSourceTags, setSelectedSourceTags] = useState<string[]>([]);
+  const [selectedOutcomes, setSelectedOutcomes] = useState<CompletionOutcome[]>([]);
+  const [priorityFilter, setPriorityFilter] = useState<'all' | 'unassigned' | ResponsePriority>('all');
+  const [departmentFilter, setDepartmentFilter] = useState<'all' | 'unassigned' | string>('all');
+  const [selectedCustomTags, setSelectedCustomTags] = useState<string[]>([]);
+  const [trafficFilter, setTrafficFilter] = useState<'all' | 'live' | 'sample'>('all');
+  const [dateRangePreset, setDateRangePreset] = useState<'all' | '24h' | '7d' | '30d' | '90d' | 'custom'>('all');
   const [customStartDate, setCustomStartDate] = useState<string>('');
   const [customEndDate, setCustomEndDate] = useState<string>('');
   const [minRatingThreshold, setMinRatingThreshold] = useState<number>(0);
@@ -71,6 +148,16 @@ export function AnalyticsDashboard({
   const [routerParamVal, setRouterParamVal] = useState<string>('');
   const [searchTerm, setSearchTerm] = useState('');
   const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  // Response Tagging & Bulk Triage State
+  const [selectedResponseIds, setSelectedResponseIds] = useState<Set<string>>(new Set());
+  const [tagPopoverRespId, setTagPopoverRespId] = useState<string | null>(null);
+  const [tagDraftInput, setTagDraftInput] = useState<string>('');
+  const [bulkPriority, setBulkPriority] = useState<'skip' | '' | ResponsePriority>('skip');
+  const [bulkDepartment, setBulkDepartment] = useState<string>('__skip__');
+  const [bulkTagInput, setBulkTagInput] = useState<string>('');
+  const [bulkSaving, setBulkSaving] = useState<boolean>(false);
+  const [savingRowId, setSavingRowId] = useState<string | null>(null);
 
   const activeSurvey = useMemo(
     () => surveys.find((s) => s.id === selectedSurveyId) || surveys[0] || null,
@@ -92,7 +179,7 @@ export function AnalyticsDashboard({
     const liveQuery = query(
       collection(db, 'surveys', activeSurveyId, 'responses'),
       orderBy('submittedAt', 'desc'),
-      limit(500)
+      limit(150)
     );
 
     const unsubscribe = onSnapshot(
@@ -112,19 +199,104 @@ export function AnalyticsDashboard({
     return unsubscribe;
   }, [activeSurveyId]);
 
-  const uniqueSources = useMemo(() => {
-    const names = new Set<string>();
-    responses.forEach((r) => names.add(r.sourceName || 'Direct Link'));
-    return Array.from(names).sort();
+  const sourceLookup = useMemo(() => {
+    const map = new Map<string, DataSourceDoc>();
+    dataSources.forEach((ds) => map.set(ds.id, ds));
+    return map;
+  }, [dataSources]);
+
+  // Build available data source tags (source names + provider tags) with counts
+  const dataSourceTagOptions = useMemo(() => {
+    const tagCounts = new Map<string, { tag: string; kind: 'source' | 'provider'; count: number }>();
+
+    responses.forEach((r) => {
+      const srcName = r.sourceName || 'Direct Link';
+      const existingSrc = tagCounts.get(`src:${srcName}`);
+      tagCounts.set(`src:${srcName}`, {
+        tag: srcName,
+        kind: 'source',
+        count: (existingSrc?.count || 0) + 1,
+      });
+
+      const linkedDs = r.sourceId ? sourceLookup.get(r.sourceId) : undefined;
+      const inferredProvider =
+        linkedDs?.providerType ||
+        (/cint/i.test(srcName)
+          ? 'Cint'
+          : /samplicio|lucid/i.test(srcName)
+          ? 'Samplicio'
+          : /spectrum/i.test(srcName)
+          ? 'Spectrum'
+          : /qualtrics/i.test(srcName)
+          ? 'Qualtrics'
+          : /dynata|ssi/i.test(srcName)
+          ? 'Dynata'
+          : '');
+
+      if (inferredProvider && inferredProvider !== srcName) {
+        const provKey = `prov:${inferredProvider}`;
+        const existingProv = tagCounts.get(provKey);
+        tagCounts.set(provKey, {
+          tag: `Provider: ${inferredProvider}`,
+          kind: 'provider',
+          count: (existingProv?.count || 0) + 1,
+        });
+      }
+    });
+
+    return Array.from(tagCounts.values()).sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === 'provider' ? -1 : 1;
+      return b.count - a.count;
+    });
+  }, [responses, sourceLookup]);
+
+  const outcomeCounts = useMemo(() => {
+    const counts: Record<CompletionOutcome, number> = {
+      complete: 0,
+      terminate: 0,
+      quotafull: 0,
+    };
+    responses.forEach((r) => {
+      const outcome = r.completionOutcome || 'complete';
+      counts[outcome] = (counts[outcome] || 0) + 1;
+    });
+    return counts;
+  }, [responses]);
+
+  const availableDepartments = useMemo(() => {
+    const set = new Set<string>(DEPARTMENT_PRESETS);
+    responses.forEach((r) => {
+      if (r.department && r.department.trim()) {
+        set.add(r.department.trim());
+      }
+    });
+    return Array.from(set);
+  }, [responses]);
+
+  const customFeedbackTagOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    responses.forEach((r) => {
+      (r.tags || []).forEach((t) => {
+        const clean = t.trim();
+        if (clean) counts.set(clean, (counts.get(clean) || 0) + 1);
+      });
+    });
+    return Array.from(counts.entries())
+      .map(([tag, count]) => ({ tag, count }))
+      .sort((a, b) => b.count - a.count);
   }, [responses]);
 
   const filteredResponses = useMemo(() => {
     const now = Date.now();
     const cutoff =
-      dateRangePreset === '7d'
+      dateRangePreset === '24h'
+        ? now - 86400 * 1000
+        : dateRangePreset === '7d'
         ? now - 7 * 86400 * 1000
         : dateRangePreset === '30d'
         ? now - 30 * 86400 * 1000
+        : dateRangePreset === '90d'
+        ? now - 90 * 86400 * 1000
         : 0;
 
     const startMs = customStartDate ? new Date(customStartDate).getTime() : 0;
@@ -133,9 +305,70 @@ export function AnalyticsDashboard({
     const paramSearch = routerParamVal.trim().toLowerCase();
 
     return responses.filter((r) => {
-      if (sourceFilter !== 'all' && (r.sourceName || 'Direct Link') !== sourceFilter) {
+      // Multi-tag Data Source filter
+      if (selectedSourceTags.length > 0) {
+        const srcName = r.sourceName || 'Direct Link';
+        const linkedDs = r.sourceId ? sourceLookup.get(r.sourceId) : undefined;
+        const inferredProvider =
+          linkedDs?.providerType ||
+          (/cint/i.test(srcName)
+            ? 'Cint'
+            : /samplicio|lucid/i.test(srcName)
+            ? 'Samplicio'
+            : /spectrum/i.test(srcName)
+            ? 'Spectrum'
+            : /qualtrics/i.test(srcName)
+            ? 'Qualtrics'
+            : /dynata|ssi/i.test(srcName)
+            ? 'Dynata'
+            : '');
+
+        const matchesAnyTag = selectedSourceTags.some((tag) => {
+          if (tag.startsWith('Provider: ')) {
+            const targetProv = tag.replace('Provider: ', '').trim();
+            return inferredProvider === targetProv;
+          }
+          return srcName === tag;
+        });
+
+        if (!matchesAnyTag) return false;
+      }
+
+      // Completion Status filter
+      if (selectedOutcomes.length > 0) {
+        const outcome = r.completionOutcome || 'complete';
+        if (!selectedOutcomes.includes(outcome)) {
+          return false;
+        }
+      }
+
+      // Traffic Origin filter
+      if (trafficFilter === 'live' && r.isSample) return false;
+      if (trafficFilter === 'sample' && !r.isSample) return false;
+
+      // Priority filter
+      if (priorityFilter === 'unassigned' && r.priority) return false;
+      if (priorityFilter !== 'all' && priorityFilter !== 'unassigned' && r.priority !== priorityFilter) {
         return false;
       }
+
+      // Department filter
+      if (departmentFilter === 'unassigned' && r.department?.trim()) return false;
+      if (
+        departmentFilter !== 'all' &&
+        departmentFilter !== 'unassigned' &&
+        (r.department || '').trim() !== departmentFilter
+      ) {
+        return false;
+      }
+
+      // Custom feedback tags filter
+      if (selectedCustomTags.length > 0) {
+        const rTags = new Set((r.tags || []).map((t) => t.trim().toLowerCase()));
+        const matchesCustom = selectedCustomTags.some((t) => rTags.has(t.toLowerCase()));
+        if (!matchesCustom) return false;
+      }
+
       const iso = formatTimestampIso(r.submittedAt);
       const ms = iso ? new Date(iso).getTime() : 0;
 
@@ -174,10 +407,16 @@ export function AnalyticsDashboard({
           .join(' ')
           .toLowerCase();
         const sourceText = (r.sourceName || '').toLowerCase();
+        const outcomeText = (r.completionOutcome || 'complete').toLowerCase();
+        const labelText = [r.priority || '', r.department || '', ...(r.tags || [])]
+          .join(' ')
+          .toLowerCase();
         if (
           !answersText.includes(term) &&
           !paramsText.includes(term) &&
-          !sourceText.includes(term)
+          !sourceText.includes(term) &&
+          !outcomeText.includes(term) &&
+          !labelText.includes(term)
         ) {
           return false;
         }
@@ -187,7 +426,13 @@ export function AnalyticsDashboard({
     });
   }, [
     responses,
-    sourceFilter,
+    selectedSourceTags,
+    selectedOutcomes,
+    priorityFilter,
+    departmentFilter,
+    selectedCustomTags,
+    trafficFilter,
+    sourceLookup,
     dateRangePreset,
     customStartDate,
     customEndDate,
@@ -252,8 +497,96 @@ export function AnalyticsDashboard({
       });
   }, [viewTab, activeSurvey, filteredResponses]);
 
+  const toggleSourceTag = (tag: string) => {
+    setSelectedSourceTags((prev) =>
+      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
+    );
+  };
+
+  const toggleOutcome = (outcome: CompletionOutcome) => {
+    setSelectedOutcomes((prev) =>
+      prev.includes(outcome) ? prev.filter((o) => o !== outcome) : [...prev, outcome]
+    );
+  };
+
+  const toggleCustomTagFilter = (tag: string) => {
+    setSelectedCustomTags((prev) =>
+      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
+    );
+  };
+
+  const handleSaveRowLabels = async (
+    responseId: string,
+    patch: { priority?: ResponsePriority | ''; department?: string; tags?: string[] }
+  ) => {
+    if (!activeSurveyId) return;
+    setSavingRowId(responseId);
+    try {
+      await updateResponseLabels(activeSurveyId, responseId, patch);
+    } finally {
+      setSavingRowId(null);
+    }
+  };
+
+  const handleAddTagToRow = async (resp: SurveyResponseDoc, rawTag: string) => {
+    const clean = rawTag.trim().slice(0, SCHEMA_LIMITS.TAG_MAX_LEN);
+    if (!clean) return;
+    const current = resp.tags || [];
+    if (current.some((t) => t.toLowerCase() === clean.toLowerCase())) {
+      setTagDraftInput('');
+      return;
+    }
+    await handleSaveRowLabels(resp.id, {
+      tags: [...current, clean].slice(0, SCHEMA_LIMITS.MAX_RESPONSE_TAGS),
+    });
+    setTagDraftInput('');
+  };
+
+  const handleRemoveTagFromRow = async (resp: SurveyResponseDoc, tagToRemove: string) => {
+    const next = (resp.tags || []).filter((t) => t !== tagToRemove);
+    await handleSaveRowLabels(resp.id, { tags: next });
+  };
+
+  const handleApplyBulkTriage = async () => {
+    if (!activeSurveyId || selectedResponseIds.size === 0) return;
+    const ids = Array.from(selectedResponseIds);
+    const addTags = bulkTagInput
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    if (bulkPriority === 'skip' && bulkDepartment === '__skip__' && addTags.length === 0) {
+      return;
+    }
+
+    setBulkSaving(true);
+    try {
+      await batchUpdateResponseLabels(
+        activeSurveyId,
+        ids,
+        {
+          priority: bulkPriority === 'skip' ? undefined : bulkPriority,
+          department: bulkDepartment === '__skip__' ? undefined : bulkDepartment,
+          addTags: addTags.length > 0 ? addTags : undefined,
+        },
+        responses
+      );
+      setBulkPriority('skip');
+      setBulkDepartment('__skip__');
+      setBulkTagInput('');
+      setSelectedResponseIds(new Set());
+    } finally {
+      setBulkSaving(false);
+    }
+  };
+
   const handleResetFilters = () => {
-    setSourceFilter('all');
+    setSelectedSourceTags([]);
+    setSelectedOutcomes([]);
+    setPriorityFilter('all');
+    setDepartmentFilter('all');
+    setSelectedCustomTags([]);
+    setTrafficFilter('all');
     setDateRangePreset('all');
     setCustomStartDate('');
     setCustomEndDate('');
@@ -264,7 +597,12 @@ export function AnalyticsDashboard({
   };
 
   const hasActiveFilters =
-    sourceFilter !== 'all' ||
+    selectedSourceTags.length > 0 ||
+    selectedOutcomes.length > 0 ||
+    priorityFilter !== 'all' ||
+    departmentFilter !== 'all' ||
+    selectedCustomTags.length > 0 ||
+    trafficFilter !== 'all' ||
     dateRangePreset !== 'all' ||
     Boolean(customStartDate) ||
     Boolean(customEndDate) ||
@@ -379,7 +717,8 @@ export function AnalyticsDashboard({
             value={activeSurvey?.id || ''}
             onChange={(e) => {
               onSelectSurvey(e.target.value);
-              setSourceFilter('all');
+              setSelectedSourceTags([]);
+              setSelectedOutcomes([]);
             }}
             className="px-3.5 py-2 text-sm font-medium bg-white border border-slate-200 rounded-lg text-slate-900 max-w-xs"
             aria-label="Select survey for analytics"
@@ -457,11 +796,11 @@ export function AnalyticsDashboard({
       </div>
 
       {/* Advanced Filtering Control Center */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-        <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
             <Filter className="w-4 h-4 text-slate-700" />
-            <span>Filter Responses</span>
+            <span>Advanced Analytics Filters</span>
             {hasActiveFilters && (
               <span className="text-xs font-mono text-emerald-700">
                 · Filters Active
@@ -480,33 +819,18 @@ export function AnalyticsDashboard({
           )}
         </div>
 
+        {/* Row 1: Date Range Presets, Completion Status, Traffic & Router Params */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          {/* Date Range Filter */}
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              Data Source Attribution
-            </label>
-            <select
-              value={sourceFilter}
-              onChange={(e) => setSourceFilter(e.target.value)}
-              className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:bg-white focus:outline-none"
-            >
-              <option value="all">All Data Sources</option>
-              {uniqueSources.map((src) => (
-                <option key={src} value={src}>
-                  {src}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              Date Range Filter
+            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 mb-1.5">
+              <Calendar className="w-3.5 h-3.5 text-slate-500" />
+              <span>Date Range</span>
             </label>
             <select
               value={dateRangePreset}
               onChange={(e) => {
-                const val = e.target.value as 'all' | '7d' | '30d' | 'custom';
+                const val = e.target.value as 'all' | '24h' | '7d' | '30d' | '90d' | 'custom';
                 setDateRangePreset(val);
                 if (val !== 'custom') {
                   setCustomStartDate('');
@@ -516,28 +840,75 @@ export function AnalyticsDashboard({
               className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:bg-white focus:outline-none"
             >
               <option value="all">All Time Records</option>
+              <option value="24h">Last 24 Hours</option>
               <option value="7d">Last 7 Days</option>
               <option value="30d">Last 30 Days</option>
+              <option value="90d">Last 90 Days</option>
               <option value="custom">Custom Date Range...</option>
             </select>
           </div>
 
+          {/* Completion Status Multi-Toggle */}
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              Minimum Rating Threshold
+              Completion Status
             </label>
-            <select
-              value={minRatingThreshold}
-              onChange={(e) => setMinRatingThreshold(Number(e.target.value))}
-              className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:bg-white focus:outline-none"
-            >
-              <option value="0">Any Rating Score</option>
-              <option value="3">3+ Stars / Score (Good+)</option>
-              <option value="4">4+ Stars / Score (Very Good+)</option>
-              <option value="5">5 Stars / Max Score Only</option>
-            </select>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {([
+                { id: 'complete' as const, label: 'Complete', activeClass: 'bg-emerald-700 text-white border-emerald-700' },
+                { id: 'terminate' as const, label: 'Terminate', activeClass: 'bg-rose-700 text-white border-rose-700' },
+                { id: 'quotafull' as const, label: 'Quotafull', activeClass: 'bg-amber-700 text-white border-amber-700' },
+              ]).map((st) => {
+                const isSelected = selectedOutcomes.includes(st.id);
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => toggleOutcome(st.id)}
+                    className={`px-2.5 py-1.5 text-[11px] font-semibold border rounded-lg transition-colors cursor-pointer tabular-nums ${
+                      isSelected
+                        ? st.activeClass
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {st.label} ({outcomeCounts[st.id] || 0})
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
+          {/* Traffic Type & Minimum Rating */}
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
+              Traffic Origin & Min Rating
+            </label>
+            <div className="grid grid-cols-2 gap-1.5">
+              <select
+                value={trafficFilter}
+                onChange={(e) => setTrafficFilter(e.target.value as 'all' | 'live' | 'sample')}
+                className="w-full px-2.5 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:bg-white focus:outline-none"
+                aria-label="Filter by traffic origin"
+              >
+                <option value="all">All Traffic</option>
+                <option value="live">Live Only</option>
+                <option value="sample">Sample Only</option>
+              </select>
+              <select
+                value={minRatingThreshold}
+                onChange={(e) => setMinRatingThreshold(Number(e.target.value))}
+                className="w-full px-2.5 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:bg-white focus:outline-none"
+                aria-label="Minimum rating threshold"
+              >
+                <option value="0">Any Rating</option>
+                <option value="3">3+ Stars</option>
+                <option value="4">4+ Stars</option>
+                <option value="5">5 Stars Only</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Router Parameter Match */}
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1.5">
               Router Parameter Match
@@ -552,6 +923,7 @@ export function AnalyticsDashboard({
                 <option value="psid">psid</option>
                 <option value="mid">mid</option>
                 <option value="sid">sid</option>
+                <option value="rid">rid</option>
                 <option value="hash">hash</option>
               </select>
               <input
@@ -565,8 +937,9 @@ export function AnalyticsDashboard({
           </div>
         </div>
 
+        {/* Custom UTC Date Picker Row */}
         {dateRangePreset === 'custom' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-100">
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">
                 Start Date (UTC)
@@ -592,19 +965,198 @@ export function AnalyticsDashboard({
           </div>
         )}
 
-        <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-4">
-          <span className="text-xs text-slate-500 tabular-nums">
-            Showing <strong className="text-slate-900">{filteredResponses.length}</strong> of{' '}
-            {responses.length} total response records
-          </span>
+        {/* Row 2: Multi-Select Data Source Tags */}
+        <div className="pt-3 border-t border-slate-100 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700">
+              <Tag className="w-3.5 h-3.5 text-slate-500" />
+              <span>Data Source Tags (Multi-Select)</span>
+            </label>
+            {selectedSourceTags.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedSourceTags([])}
+                className="text-[11px] font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+              >
+                Clear source tags ({selectedSourceTags.length})
+              </button>
+            )}
+          </div>
 
-          <div className="relative w-full max-w-xs">
+          {dataSourceTagOptions.length === 0 ? (
+            <p className="text-xs text-slate-400">
+              No data source tags recorded yet for this survey.
+            </p>
+          ) : (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSelectedSourceTags([])}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
+                  selectedSourceTags.length === 0
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                All Sources ({responses.length})
+              </button>
+              {dataSourceTagOptions.map((item) => {
+                const isActive = selectedSourceTags.includes(item.tag);
+                return (
+                  <button
+                    key={item.tag}
+                    type="button"
+                    onClick={() => toggleSourceTag(item.tag)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors cursor-pointer tabular-nums ${
+                      isActive
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : item.kind === 'provider'
+                        ? 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span>{item.tag}</span>
+                    <span className={`font-mono text-[10px] ${isActive ? 'text-slate-300' : 'text-slate-400'}`}>
+                      {item.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Row 3: Priority, Department & Custom Feedback Tags */}
+        <div className="pt-3 border-t border-slate-100 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <div className="lg:col-span-3">
+            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 mb-1.5">
+              <Flag className="w-3.5 h-3.5 text-slate-500" />
+              <span>Feedback Priority</span>
+            </label>
+            <select
+              value={priorityFilter}
+              onChange={(e) =>
+                setPriorityFilter(e.target.value as 'all' | 'unassigned' | ResponsePriority)
+              }
+              className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:bg-white focus:outline-none"
+            >
+              <option value="all">All Priorities</option>
+              <option value="urgent">Urgent Priority</option>
+              <option value="high">High Priority</option>
+              <option value="medium">Medium Priority</option>
+              <option value="low">Low Priority</option>
+              <option value="unassigned">Unassigned Priority</option>
+            </select>
+          </div>
+
+          <div className="lg:col-span-3">
+            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 mb-1.5">
+              <Building2 className="w-3.5 h-3.5 text-slate-500" />
+              <span>Department Label</span>
+            </label>
+            <select
+              value={departmentFilter}
+              onChange={(e) => setDepartmentFilter(e.target.value)}
+              className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:bg-white focus:outline-none"
+            >
+              <option value="all">All Departments</option>
+              <option value="unassigned">Unassigned Department</option>
+              {availableDepartments.map((dept) => (
+                <option key={dept} value={dept}>
+                  {dept}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="lg:col-span-6 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700">
+                <Tag className="w-3.5 h-3.5 text-slate-500" />
+                <span>Custom Feedback Tags</span>
+              </label>
+              {selectedCustomTags.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedCustomTags([])}
+                  className="text-[11px] font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+                >
+                  Clear ({selectedCustomTags.length})
+                </button>
+              )}
+            </div>
+            {customFeedbackTagOptions.length === 0 ? (
+              <p className="text-xs text-slate-400 py-1">
+                No custom feedback tags applied yet — tag responses in the ledger below.
+              </p>
+            ) : (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {customFeedbackTagOptions.map((item) => {
+                  const isActive = selectedCustomTags.includes(item.tag);
+                  return (
+                    <button
+                      key={item.tag}
+                      type="button"
+                      onClick={() => toggleCustomTagFilter(item.tag)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors cursor-pointer tabular-nums ${
+                        isActive
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span>#{item.tag}</span>
+                      <span className={`font-mono text-[10px] ${isActive ? 'text-slate-300' : 'text-slate-400'}`}>
+                        {item.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Active Filter Summary Chips + Search */}
+        <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
+            <span>
+              Showing <strong className="text-slate-900">{filteredResponses.length}</strong> of{' '}
+              {responses.length} total response records
+            </span>
+            {selectedOutcomes.map((out) => (
+              <button
+                key={out}
+                type="button"
+                onClick={() => toggleOutcome(out)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-slate-100 text-slate-800 rounded hover:bg-slate-200 cursor-pointer"
+              >
+                <span>Status: {out}</span>
+                <X className="w-3 h-3" />
+              </button>
+            ))}
+            {dateRangePreset !== 'all' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDateRangePreset('all');
+                  setCustomStartDate('');
+                  setCustomEndDate('');
+                }}
+                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-slate-100 text-slate-800 rounded hover:bg-slate-200 cursor-pointer"
+              >
+                <span>Date: {dateRangePreset}</span>
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+
+          <div className="relative w-full sm:w-72">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="search"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Keyword search answers..."
+              placeholder="Keyword search answers, params, tags..."
               className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none"
             />
           </div>
@@ -907,57 +1459,301 @@ export function AnalyticsDashboard({
                   index={idx}
                   question={question}
                   responses={filteredResponses}
+                  availableDepartments={availableDepartments}
+                  onUpdateLabels={handleSaveRowLabels}
+                  onAddTag={handleAddTagToRow}
+                  onRemoveTag={handleRemoveTagFromRow}
                 />
               ))}
             </div>
           </div>
 
-          {/* Individual Response Ledger */}
+          {/* Individual Response Ledger with Custom Tagging & Labeling */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+            <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-sm font-semibold text-slate-900">
-                  Filtered Response Records
+                  Filtered Response Records & Feedback Triage
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Showing {filteredResponses.length} records.
+                  Showing {filteredResponses.length} records. Categorize individual or bulk responses by priority, department, and custom tags.
                 </p>
               </div>
+              {selectedResponseIds.size > 0 && (
+                <span className="text-xs font-semibold text-slate-900 bg-slate-100 px-2.5 py-1 rounded-md">
+                  {selectedResponseIds.size} selected
+                </span>
+              )}
             </div>
+
+            {/* Bulk Categorization Action Bar */}
+            {selectedResponseIds.size > 0 && (
+              <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-3">
+                <span className="text-xs font-semibold text-slate-800">
+                  Bulk Label ({selectedResponseIds.size}):
+                </span>
+                <select
+                  value={bulkPriority}
+                  onChange={(e) =>
+                    setBulkPriority(e.target.value as 'skip' | '' | ResponsePriority)
+                  }
+                  className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-800"
+                  aria-label="Bulk priority"
+                >
+                  <option value="skip">Priority (No change)</option>
+                  <option value="urgent">Set Urgent</option>
+                  <option value="high">Set High</option>
+                  <option value="medium">Set Medium</option>
+                  <option value="low">Set Low</option>
+                  <option value="">Clear Priority</option>
+                </select>
+                <select
+                  value={bulkDepartment}
+                  onChange={(e) => setBulkDepartment(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-800"
+                  aria-label="Bulk department"
+                >
+                  <option value="__skip__">Department (No change)</option>
+                  {availableDepartments.map((dept) => (
+                    <option key={dept} value={dept}>
+                      {dept}
+                    </option>
+                  ))}
+                  <option value="">Clear Department</option>
+                </select>
+                <input
+                  type="text"
+                  value={bulkTagInput}
+                  onChange={(e) => setBulkTagInput(e.target.value)}
+                  placeholder="Add tags (comma-separated)..."
+                  className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 w-52"
+                />
+                <button
+                  type="button"
+                  onClick={handleApplyBulkTriage}
+                  disabled={bulkSaving}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                >
+                  <CheckSquare className="w-3.5 h-3.5" />
+                  <span>{bulkSaving ? 'Applying...' : 'Apply to Selected'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedResponseIds(new Set())}
+                  className="text-xs text-slate-500 hover:text-slate-900 cursor-pointer ml-auto"
+                >
+                  Clear Selection
+                </button>
+              </div>
+            )}
+
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
-                    <th className="py-2.5 px-5">Response ID</th>
-                    <th className="py-2.5 px-4">Data Source</th>
-                    <th className="py-2.5 px-4">Router Params (pid / psid / sid)</th>
-                    <th className="py-2.5 px-4 text-right">Duration</th>
-                    <th className="py-2.5 px-4">Submitted</th>
+                    <th className="py-2.5 pl-5 pr-2 w-9">
+                      <input
+                        type="checkbox"
+                        checked={
+                          filteredResponses.slice(0, 50).length > 0 &&
+                          filteredResponses.slice(0, 50).every((r) => selectedResponseIds.has(r.id))
+                        }
+                        onChange={(e) => {
+                          const visible = filteredResponses.slice(0, 50);
+                          if (e.target.checked) {
+                            setSelectedResponseIds(new Set(visible.map((r) => r.id)));
+                          } else {
+                            setSelectedResponseIds(new Set());
+                          }
+                        }}
+                        aria-label="Select all visible responses"
+                        className="rounded border-slate-300 text-slate-900 cursor-pointer"
+                      />
+                    </th>
+                    <th className="py-2.5 px-3">Response ID</th>
+                    <th className="py-2.5 px-3">Status</th>
+                    <th className="py-2.5 px-3">Priority & Department</th>
+                    <th className="py-2.5 px-3">Custom Tags</th>
+                    <th className="py-2.5 px-3">Data Source</th>
+                    <th className="py-2.5 px-3">Router Params</th>
+                    <th className="py-2.5 px-3 text-right">Duration</th>
+                    <th className="py-2.5 px-3">Submitted</th>
                     <th className="py-2.5 px-5 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 text-xs">
                   {filteredResponses.slice(0, 50).map((resp) => {
                     const rp = resp.routerParams || {};
+                    const outcome = resp.completionOutcome || 'complete';
+                    const outcomeBadgeClass =
+                      outcome === 'complete'
+                        ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                        : outcome === 'terminate'
+                        ? 'text-rose-700 bg-rose-50 border-rose-200'
+                        : 'text-amber-700 bg-amber-50 border-amber-200';
+                    const priorityCfg = resp.priority ? PRIORITY_META[resp.priority] : null;
+                    const isChecked = selectedResponseIds.has(resp.id);
+                    const isPopoverOpen = tagPopoverRespId === resp.id;
+
                     return (
-                      <tr key={resp.id} className="hover:bg-slate-50/70">
-                        <td className="py-3 px-5 font-mono text-slate-900">
+                      <tr key={resp.id} className={`hover:bg-slate-50/70 align-top ${isChecked ? 'bg-slate-50/90' : ''}`}>
+                        <td className="py-3 pl-5 pr-2">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={(e) => {
+                              setSelectedResponseIds((prev) => {
+                                const next = new Set(prev);
+                                if (e.target.checked) next.add(resp.id);
+                                else next.delete(resp.id);
+                                return next;
+                              });
+                            }}
+                            aria-label={`Select response ${resp.id}`}
+                            className="rounded border-slate-300 text-slate-900 cursor-pointer mt-0.5"
+                          />
+                        </td>
+                        <td className="py-3 px-3 font-mono text-slate-900 whitespace-nowrap">
                           {resp.id}
                           {resp.isSample && (
                             <span className="text-slate-400 ml-1.5 font-sans">· Sample</span>
                           )}
                         </td>
-                        <td className="py-3 px-4 text-slate-700">{resp.sourceName}</td>
-                        <td className="py-3 px-4 font-mono text-slate-600">
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <span
+                            className={`inline-block px-2 py-0.5 text-[11px] font-semibold capitalize border rounded ${outcomeBadgeClass}`}
+                          >
+                            {outcome}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3 min-w-[205px]">
+                          <div className="flex flex-col gap-1.5">
+                            <select
+                              value={resp.priority || ''}
+                              disabled={savingRowId === resp.id}
+                              onChange={(e) =>
+                                void handleSaveRowLabels(resp.id, {
+                                  priority: e.target.value as '' | ResponsePriority,
+                                })
+                              }
+                              aria-label={`Priority for ${resp.id}`}
+                              className={`px-2 py-1 text-[11px] font-semibold border rounded cursor-pointer focus:outline-none ${
+                                priorityCfg
+                                  ? priorityCfg.selectClass
+                                  : 'bg-white text-slate-600 border-slate-200'
+                              }`}
+                            >
+                              <option value="">Priority: None</option>
+                              <option value="urgent">Priority: Urgent</option>
+                              <option value="high">Priority: High</option>
+                              <option value="medium">Priority: Medium</option>
+                              <option value="low">Priority: Low</option>
+                            </select>
+
+                            <select
+                              value={resp.department || ''}
+                              disabled={savingRowId === resp.id}
+                              onChange={(e) =>
+                                void handleSaveRowLabels(resp.id, {
+                                  department: e.target.value,
+                                })
+                              }
+                              aria-label={`Department for ${resp.id}`}
+                              className="px-2 py-1 text-[11px] font-medium bg-white border border-slate-200 rounded text-slate-700 cursor-pointer focus:outline-none"
+                            >
+                              <option value="">Dept: Unassigned</option>
+                              {availableDepartments.map((dept) => (
+                                <option key={dept} value={dept}>
+                                  {dept}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </td>
+                        <td className="py-3 px-3 min-w-[210px]">
+                          <div className="flex flex-wrap items-center gap-1">
+                            {(resp.tags || []).map((tag) => (
+                              <span
+                                key={tag}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-slate-100 text-slate-800 border border-slate-200 rounded"
+                              >
+                                <span>#{tag}</span>
+                                <button
+                                  type="button"
+                                  disabled={savingRowId === resp.id}
+                                  onClick={() => void handleRemoveTagFromRow(resp, tag)}
+                                  className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                                  aria-label={`Remove tag ${tag}`}
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </span>
+                            ))}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTagPopoverRespId(isPopoverOpen ? null : resp.id);
+                                setTagDraftInput('');
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-slate-600 bg-white border border-dashed border-slate-300 rounded hover:border-slate-500 hover:text-slate-900 cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <span>Tag</span>
+                            </button>
+                          </div>
+
+                          {isPopoverOpen && (
+                            <div className="mt-2 p-2.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  maxLength={SCHEMA_LIMITS.TAG_MAX_LEN}
+                                  value={tagDraftInput}
+                                  onChange={(e) => setTagDraftInput(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      void handleAddTagToRow(resp, tagDraftInput);
+                                    }
+                                  }}
+                                  placeholder="Custom label..."
+                                  className="flex-1 min-w-0 px-2 py-1 text-[11px] bg-white border border-slate-200 rounded text-slate-900"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => void handleAddTagToRow(resp, tagDraftInput)}
+                                  disabled={!tagDraftInput.trim() || savingRowId === resp.id}
+                                  className="px-2 py-1 text-[11px] font-semibold text-white bg-slate-900 rounded hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                                >
+                                  Add
+                                </button>
+                              </div>
+                              <div className="flex flex-wrap gap-1">
+                                {QUICK_TAG_PRESETS.map((preset) => (
+                                  <button
+                                    key={preset}
+                                    type="button"
+                                    onClick={() => void handleAddTagToRow(resp, preset)}
+                                    className="px-1.5 py-0.5 text-[10px] font-medium bg-white border border-slate-200 rounded text-slate-600 hover:border-slate-400 hover:text-slate-900 cursor-pointer"
+                                  >
+                                    + {preset}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-slate-700 whitespace-nowrap">{resp.sourceName}</td>
+                        <td className="py-3 px-3 font-mono text-slate-600 whitespace-nowrap">
                           {[rp.pid, rp.psid, rp.sid].filter(Boolean).join(' · ') || '—'}
                         </td>
-                        <td className="py-3 px-4 text-right font-mono text-slate-700 tabular-nums">
+                        <td className="py-3 px-3 text-right font-mono text-slate-700 tabular-nums whitespace-nowrap">
                           {resp.durationSeconds}s
                         </td>
-                        <td className="py-3 px-4 text-slate-500 tabular-nums">
+                        <td className="py-3 px-3 text-slate-500 tabular-nums whitespace-nowrap">
                           {formatDateShort(resp.submittedAt)}
                         </td>
-                        <td className="py-3 px-5 text-right">
+                        <td className="py-3 px-5 text-right whitespace-nowrap">
                           <button
                             type="button"
                             disabled={deletingId === resp.id}
@@ -994,11 +1790,25 @@ function QuestionAnalyticsCard({
   index,
   question,
   responses,
+  availableDepartments,
+  onUpdateLabels,
+  onAddTag,
+  onRemoveTag,
 }: {
   index: number;
   question: SurveyQuestion;
   responses: SurveyResponseDoc[];
+  availableDepartments: string[];
+  onUpdateLabels: (
+    responseId: string,
+    patch: { priority?: ResponsePriority | ''; department?: string; tags?: string[] }
+  ) => Promise<void>;
+  onAddTag: (resp: SurveyResponseDoc, rawTag: string) => Promise<void>;
+  onRemoveTag: (resp: SurveyResponseDoc, tagToRemove: string) => Promise<void>;
 }) {
+  const [editingVerbatimId, setEditingVerbatimId] = useState<string | null>(null);
+  const [verbatimTagDraft, setVerbatimTagDraft] = useState<string>('');
+
   if (question.type === 'multiple_choice') {
     const counts = new Map<string, number>();
     (question.options || []).forEach((opt) => counts.set(opt, 0));
@@ -1144,9 +1954,10 @@ function QuestionAnalyticsCard({
     );
   }
 
-  // Open-Text Verbatims
+  // Open-Text Verbatims with inline Priority, Department & Tag Categorization
   const verbatims = responses
     .map((r) => ({
+      resp: r,
       id: r.id,
       source: r.sourceName,
       text: typeof r.answers?.[question.id] === 'string' ? (r.answers[question.id] as string).trim() : '',
@@ -1167,15 +1978,123 @@ function QuestionAnalyticsCard({
       {verbatims.length === 0 ? (
         <p className="text-xs text-slate-500 py-4">No written responses submitted yet.</p>
       ) : (
-        <div className="divide-y divide-slate-200 max-h-56 overflow-y-auto pr-1">
-          {verbatims.slice(0, 15).map((item) => (
-            <div key={item.id} className="py-2.5 first:pt-0 last:pb-0">
-              <p className="text-sm text-slate-800 leading-relaxed">{item.text}</p>
-              <p className="text-[11px] text-slate-400 mt-0.5 font-mono">
-                {item.source} · {item.id}
-              </p>
-            </div>
-          ))}
+        <div className="divide-y divide-slate-200 max-h-72 overflow-y-auto pr-1">
+          {verbatims.slice(0, 15).map((item) => {
+            const r = item.resp;
+            const isEditing = editingVerbatimId === item.id;
+            return (
+              <div key={item.id} className="py-3 first:pt-0 last:pb-0 space-y-1.5">
+                <p className="text-sm text-slate-800 leading-relaxed">{item.text}</p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-slate-400 font-mono">
+                      {item.source} · {item.id}
+                    </span>
+                    {r.priority && (
+                      <span
+                        className={`px-1.5 py-0.5 text-[10px] font-semibold border rounded capitalize ${PRIORITY_META[r.priority].badgeClass}`}
+                      >
+                        {PRIORITY_META[r.priority].label}
+                      </span>
+                    )}
+                    {r.department && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-medium bg-slate-100 text-slate-700 border border-slate-200 rounded">
+                        {r.department}
+                      </span>
+                    )}
+                    {(r.tags || []).map((t) => (
+                      <span
+                        key={t}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-medium bg-slate-50 text-slate-700 border border-slate-200 rounded"
+                      >
+                        #{t}
+                        <button
+                          type="button"
+                          onClick={() => void onRemoveTag(r, t)}
+                          className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                          aria-label={`Remove tag ${t}`}
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingVerbatimId(isEditing ? null : item.id);
+                      setVerbatimTagDraft('');
+                    }}
+                    className="text-[11px] font-medium text-slate-600 hover:text-slate-900 underline cursor-pointer"
+                  >
+                    {isEditing ? 'Done' : 'Categorize'}
+                  </button>
+                </div>
+
+                {isEditing && (
+                  <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2 mt-1">
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        value={r.priority || ''}
+                        onChange={(e) =>
+                          void onUpdateLabels(r.id, {
+                            priority: e.target.value as '' | ResponsePriority,
+                          })
+                        }
+                        className="px-2 py-1 text-[11px] bg-white border border-slate-200 rounded text-slate-800"
+                      >
+                        <option value="">Priority: None</option>
+                        <option value="urgent">Urgent</option>
+                        <option value="high">High</option>
+                        <option value="medium">Medium</option>
+                        <option value="low">Low</option>
+                      </select>
+                      <select
+                        value={r.department || ''}
+                        onChange={(e) =>
+                          void onUpdateLabels(r.id, { department: e.target.value })
+                        }
+                        className="px-2 py-1 text-[11px] bg-white border border-slate-200 rounded text-slate-800"
+                      >
+                        <option value="">Dept: Unassigned</option>
+                        {availableDepartments.map((d) => (
+                          <option key={d} value={d}>
+                            {d}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        maxLength={SCHEMA_LIMITS.TAG_MAX_LEN}
+                        value={verbatimTagDraft}
+                        onChange={(e) => setVerbatimTagDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void onAddTag(r, verbatimTagDraft).then(() => setVerbatimTagDraft(''));
+                          }
+                        }}
+                        placeholder="Add custom tag..."
+                        className="flex-1 px-2 py-1 text-[11px] bg-white border border-slate-200 rounded"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onAddTag(r, verbatimTagDraft).then(() => setVerbatimTagDraft(''))
+                        }
+                        disabled={!verbatimTagDraft.trim()}
+                        className="px-2.5 py-1 text-[11px] font-semibold text-white bg-slate-900 rounded hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                      >
+                        Add
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

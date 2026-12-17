@@ -218,7 +218,7 @@ function formatProbeBadge(ep: BaulModuleEndpoint): {
     return {
       label: 'Probing...',
       cls: 'text-slate-700 bg-slate-100 border-slate-200',
-      dotCls: 'bg-slate-400 animate-pulse',
+      dotCls: 'bg-slate-400',
     };
   }
   if (ep.status === 'blocked') {

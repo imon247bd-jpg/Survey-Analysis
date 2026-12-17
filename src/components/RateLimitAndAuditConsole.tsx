@@ -99,8 +99,8 @@ export function RateLimitAndAuditConsole({
       outcome: string;
       elapsedSeconds: number;
       minLoiSeconds: number;
-      missingParams: string[];
-      signingMethod: string;
+      missingTokens: string[];
+      casingWarnings: string[];
       reason: string;
       timestamp: string;
     }>
@@ -194,7 +194,11 @@ export function RateLimitAndAuditConsole({
           category: 'compliance',
           actor: ce.actorEmail || ce.actorUid,
           summary: `${ce.routerName} (${ce.outcome.toUpperCase()}) · LOI ${ce.elapsedSeconds}s / ${ce.minLoiSeconds}s`,
-          details: ce.reason || `Signing: ${ce.signingMethod} · Missing Params: ${ce.missingParams.join(', ') || 'None'}`,
+          details:
+            ce.reason ||
+            (ce.missingTokens && ce.missingTokens.length > 0
+              ? `Missing Tokens: ${ce.missingTokens.join(', ')}`
+              : 'All compliance checks satisfied'),
           timestamp: ts,
         });
       }
@@ -208,7 +212,11 @@ export function RateLimitAndAuditConsole({
           category: 'compliance',
           actor: 'server-compliance-gate',
           summary: `${se.routerName} (${se.outcome.toUpperCase()}) · LOI ${se.elapsedSeconds}s / ${se.minLoiSeconds}s`,
-          details: se.reason || `Signing: ${se.signingMethod} · Missing Params: ${se.missingParams.join(', ') || 'None'}`,
+          details:
+            se.reason ||
+            (se.missingTokens && se.missingTokens.length > 0
+              ? `Missing Tokens: ${se.missingTokens.join(', ')}`
+              : 'All compliance checks satisfied'),
           timestamp: se.timestamp,
         });
       }

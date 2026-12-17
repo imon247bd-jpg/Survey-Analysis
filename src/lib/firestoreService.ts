@@ -2242,8 +2242,12 @@ export async function logComplianceEvent(
     elapsedSeconds?: number;
     minLoiSeconds?: number;
     missingTokens?: string[];
+    missingParams?: string[];
     casingWarnings?: string[];
-    compliancePassed: boolean;
+    caseWarnings?: string[];
+    signingMethod?: string;
+    enforcedBlock?: boolean;
+    compliancePassed?: boolean;
     reason: string;
   }
 ): Promise<ComplianceEventDoc | null> {
@@ -2251,18 +2255,27 @@ export async function logComplianceEvent(
   const eventId = makeSafeId('cmp');
   const path = `complianceEvents/${eventId}`;
 
-  const cleanMissing = Array.isArray(input.missingTokens)
-    ? input.missingTokens
+  const rawTokens = input.missingTokens ?? input.missingParams;
+  const cleanMissing = Array.isArray(rawTokens)
+    ? rawTokens
         .slice(0, 15)
         .map((t) => clampStr(String(t), 64))
         .filter(Boolean)
     : [];
-  const cleanCasing = Array.isArray(input.casingWarnings)
-    ? input.casingWarnings
+  const rawCasing = input.casingWarnings ?? input.caseWarnings;
+  const cleanCasing = Array.isArray(rawCasing)
+    ? rawCasing
         .slice(0, 15)
         .map((w) => clampStr(String(w), 120))
         .filter(Boolean)
     : [];
+
+  const passed =
+    input.compliancePassed !== undefined
+      ? Boolean(input.compliancePassed)
+      : input.enforcedBlock !== undefined
+      ? !input.enforcedBlock
+      : true;
 
   const payload: ComplianceEventDoc = {
     id: eventId,
@@ -2276,7 +2289,7 @@ export async function logComplianceEvent(
     minLoiSeconds: Math.max(0, Math.min(3600, Math.round(Number(input.minLoiSeconds || 0)))),
     missingTokens: cleanMissing,
     casingWarnings: cleanCasing,
-    compliancePassed: Boolean(input.compliancePassed),
+    compliancePassed: passed,
     reason: clampStr(input.reason || '', 300),
     createdAt: serverTimestamp(),
   };

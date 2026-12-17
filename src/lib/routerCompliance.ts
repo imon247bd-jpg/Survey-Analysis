@@ -7,14 +7,19 @@ export interface RouterComplianceEvaluation {
   elapsedSeconds: number;
   minLoiSeconds: number;
   remainingSeconds: number;
+  remainingLoiSeconds: number;
   missingRequiredTokens: string[];
+  missingRequiredParams: string[];
   casingWarnings: string[];
+  caseWarnings: string[];
   signatureRequired: boolean;
   signatureProvided: boolean;
   signatureVerified: boolean;
+  signingMethod: string;
   recommendedSecurityCode: string;
   recommendedSecurityUrl: string;
   summaryReason: string;
+  blockReasons: string[];
 }
 
 function getParamCaseInsensitive(params: Record<string, string>, key: string): string {
@@ -63,6 +68,8 @@ export function evaluateRouterCompliance(options: {
   activeModule?: FaulSubModuleSpec | null;
   extractedParams: Record<string, string>;
   rawInput?: string;
+  rawQueryKeys?: string[];
+  signatureValue?: string;
   elapsedSeconds: number;
   securityUrl?: string;
 }): RouterComplianceEvaluation {
@@ -71,6 +78,8 @@ export function evaluateRouterCompliance(options: {
     activeModule,
     extractedParams,
     rawInput = '',
+    rawQueryKeys,
+    signatureValue,
     elapsedSeconds,
     securityUrl = '',
   } = options;
@@ -116,7 +125,8 @@ export function evaluateRouterCompliance(options: {
   }
 
   // Strict parameter casing checks when a URL / query string is pasted
-  const rawKeys = extractRawQueryKeys(rawInput);
+  const rawKeys =
+    rawQueryKeys && rawQueryKeys.length > 0 ? rawQueryKeys : extractRawQueryKeys(rawInput);
   const casingWarnings: string[] = [];
   const strictList = router.caseSensitiveParams || [];
   for (const exactKey of strictList) {
@@ -132,6 +142,7 @@ export function evaluateRouterCompliance(options: {
     signingMethod !== 'none' &&
     router.inputs.some((i) => i.role === 'Checksum / Hash' && i.required);
   const signatureVal =
+    signatureValue ||
     getParamCaseInsensitive(extractedParams, 'hash') ||
     getParamCaseInsensitive(extractedParams, 'val') ||
     getParamCaseInsensitive(extractedParams, 'sig') ||
@@ -179,17 +190,22 @@ export function evaluateRouterCompliance(options: {
     elapsedSeconds: safeElapsed,
     minLoiSeconds,
     remainingSeconds,
+    remainingLoiSeconds: remainingSeconds,
     missingRequiredTokens,
+    missingRequiredParams: missingRequiredTokens,
     casingWarnings,
+    caseWarnings: casingWarnings,
     signatureRequired,
     signatureProvided,
     signatureVerified,
+    signingMethod,
     recommendedSecurityCode,
     recommendedSecurityUrl,
     summaryReason:
       reasons.length > 0
         ? reasons.join(' · ')
         : `All QA checks passed (${safeElapsed}s ≥ ${minLoiSeconds}s min LOI, tokens & signature verified).`,
+    blockReasons: reasons,
   };
 }
 

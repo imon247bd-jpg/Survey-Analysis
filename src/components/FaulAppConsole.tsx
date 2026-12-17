@@ -864,9 +864,9 @@ export function FaulAppConsole({
           outcome: 'parity',
           elapsedSeconds: sessionElapsedSeconds,
           minLoiSeconds: 0,
-          missingParams: [],
-          signingMethod: 'multi',
-          enforcedBlock: false,
+          missingTokens: [],
+          casingWarnings: [],
+          compliancePassed: true,
           reason: `Synced ${syncedCount} upstream router modules (parity v${parityVersion}).`,
         });
       }
@@ -1244,9 +1244,9 @@ export function FaulAppConsole({
         outcome: 'complete',
         elapsedSeconds: sessionElapsedSeconds,
         minLoiSeconds: complianceEval.minLoiSeconds,
-        missingParams: complianceEval.missingRequiredParams,
-        signingMethod: complianceEval.signingMethod,
-        enforcedBlock: true,
+        missingTokens: complianceEval.missingRequiredTokens,
+        casingWarnings: complianceEval.casingWarnings,
+        compliancePassed: false,
         reason: blockReason,
       });
       return;
@@ -1310,6 +1310,12 @@ export function FaulAppConsole({
       }));
       recordHistoryEntry(httpCode);
 
+      const missingList =
+        data.complianceReport?.missingTokens ||
+        data.complianceReport?.missingParams ||
+        complianceEval.missingRequiredTokens;
+      const casingList =
+        data.complianceReport?.casingWarnings || complianceEval.casingWarnings;
       void logComplianceEvent(user.uid, {
         actorEmail: user.email || '',
         eventType: wasBlocked
@@ -1322,9 +1328,9 @@ export function FaulAppConsole({
         outcome: outcomeKey,
         elapsedSeconds: sessionElapsedSeconds,
         minLoiSeconds: complianceEval.minLoiSeconds,
-        missingParams: data.complianceReport?.missingParams || complianceEval.missingRequiredParams,
-        signingMethod: complianceEval.signingMethod,
-        enforcedBlock: wasBlocked,
+        missingTokens: missingList,
+        casingWarnings: casingList,
+        compliancePassed: !wasBlocked,
         reason: wasBlocked
           ? (data.complianceReport?.reasons || []).join(' | ') || 'Server QA Gate rejected under-LOI or invalid payload'
           : `Dispatched ${outcomeKey.toUpperCase()} callback (HTTP ${httpCode})`,

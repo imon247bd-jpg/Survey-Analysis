@@ -866,7 +866,7 @@ export function DataSourcesConsole({
                           </td>
                           <td className="py-3.5 px-4 whitespace-nowrap">
                             <span
-                              className={`inline-flex items-center px-2 py-0.5 text-xs font-semibold rounded border ${
+                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-xs font-semibold rounded border ${
                                 src.status === 'active'
                                   ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
                                   : src.status === 'maintenance'
@@ -874,6 +874,12 @@ export function DataSourcesConsole({
                                   : 'text-slate-700 bg-slate-100 border-slate-200'
                               }`}
                             >
+                              {src.status === 'active' && (
+                                <span className="relative flex h-2 w-2" aria-hidden="true">
+                                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                                </span>
+                              )}
                               {src.status === 'active'
                                 ? 'Active'
                                 : src.status === 'maintenance'

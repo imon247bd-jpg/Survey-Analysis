@@ -129,6 +129,7 @@ export function ParamsMethodsGeneratorModal({
   } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [regenNonce, setRegenNonce] = useState(0);
+  const [experienceMode, setExperienceMode] = useState<'guided' | 'advanced'>('guided');
 
   const activeRouter = useMemo(
     () => selectableRouters.find((r) => r.id === selectedRouterId) || currentRouter,
@@ -482,6 +483,40 @@ export function ParamsMethodsGeneratorModal({
           </div>
         </div>
 
+        {/* Unified Experience Mode Switcher */}
+        <div className="px-5 py-2 bg-slate-900/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="text-slate-400 font-medium">Generator Mode:</span>
+            <div className="inline-flex rounded-lg bg-slate-950 p-0.5 border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setExperienceMode('guided')}
+                className={`px-3 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                  experienceMode === 'guided'
+                    ? 'bg-violet-600 text-white shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Quick Guided Mode (Non-Technical)
+              </button>
+              <button
+                type="button"
+                onClick={() => setExperienceMode('advanced')}
+                className={`px-3 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                  experienceMode === 'advanced'
+                    ? 'bg-violet-600 text-white shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Advanced Expert Mode (Technical)
+              </button>
+            </div>
+          </div>
+          <div className="text-[11px] text-slate-400">
+            {experienceMode === 'guided' ? 'Simplified 3-step wizard with automated parameter recovery.' : 'Full parameter catalog, method toggles, and cryptographic tools.'}
+          </div>
+        </div>
+
         {/* Top Bar: Router / Module Selector + Partial/Despaired Input Recovery + Macros */}
         <div className="px-5 py-3 border-b border-slate-800/80 bg-[#0b1224] space-y-2.5">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
@@ -580,6 +615,38 @@ export function ParamsMethodsGeneratorModal({
         <div className="flex-1 overflow-y-auto grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-slate-800/90 bg-[#070b14]">
           {/* LEFT COLUMN: Params Catalog + Methods Selection + Editable Generated Fields */}
           <div className="lg:col-span-6 p-4 space-y-4 overflow-y-auto">
+            {experienceMode === 'guided' && (
+              <div className="rounded-xl bg-gradient-to-br from-violet-950/40 via-[#0b1224] to-slate-900 border border-violet-500/30 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-violet-400" />
+                    <span className="font-semibold text-white text-xs">Quick Guided Mode (Non-Technical Wizard)</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setExperienceMode('advanced')}
+                    className="text-[11px] text-violet-300 hover:underline cursor-pointer"
+                  >
+                    Switch to Advanced Mode →
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                  <div className="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800 space-y-1">
+                    <div className="font-bold text-violet-300">Step 1</div>
+                    <div className="text-slate-300">Paste survey link or select router above.</div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800 space-y-1">
+                    <div className="font-bold text-emerald-300">Step 2</div>
+                    <div className="text-slate-300">Auto-detects missing IDs &amp; cross-checks directory.</div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800 space-y-1">
+                    <div className="font-bold text-sky-300">Step 3</div>
+                    <div className="text-slate-300">Test exit URLs or export SDK snippets instantly.</div>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* 1. Params Selector */}
             <div className="rounded-xl bg-[#0b1224] border border-slate-800 p-3.5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">

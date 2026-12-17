@@ -1659,6 +1659,54 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
       { title: 'Baul.app InnovateMR Module', url: 'https://www.baul.app/sis2/innovatemr/modulo.php' },
     ],
   },
+  {
+    id: 'baul_cointiply',
+    name: 'COINTIPLY - GPT Offerwall & Survey Hub',
+    routerCode: 'COINTIPLY',
+    shortLabel: 'COINTIPLY',
+    provider: 'Cointiply',
+    category: 'Survey Platform',
+    baseUrl: 'https://www.cointiply.com/survey/start',
+    baulModuleUrl: 'https://www.baul.app/sis2/cointiply/modulo.php',
+    relativeModulePath: '../cointiply/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
+    description: 'Cointiply rewards platform and survey aggregator router supporting S2S postback callbacks, user identification (userId), and third-party partner surveys.',
+    status: 'operational',
+    minLoiSeconds: 45,
+    caseSensitiveParams: ['userId', 'subId', 'survey_id', 'token'],
+    signingMethod: 'md5',
+    securityExitCode: 'status=fraud',
+    s2sSupported: true,
+    complianceRiskNote: 'Cointiply cross-verifies user balance, session token, and survey completion callback signatures.',
+    parityVersion: '2026.2',
+    inputs: [
+      { param: 'userId', description: 'Cointiply Unique User ID', required: true, role: 'Respondent ID', example: 'coint_usr_9921' },
+      { param: 'survey_id', description: 'Survey or Offerwall Campaign ID', required: true, role: 'Project / Survey ID', example: 'COINT-SRV-882' },
+      { param: 'subId', description: 'Sub-tracking traffic source ID', required: false, role: 'Custom Variable', example: 'web_direct' },
+      { param: 'token', description: 'Session security token', required: false, role: 'Checksum / Hash', example: 'tok_3921a' },
+    ],
+    outputs: [
+      { outcome: 'Complete', urlTemplate: 'https://www.baul.app/sis2/cointiply/modulo.php?status=success&userId={userId}&survey_id={survey_id}', codeName: 'status=success', description: 'Cointiply verified complete callback.' },
+      { outcome: 'Terminate / Screenout', urlTemplate: 'https://www.baul.app/sis2/cointiply/modulo.php?status=screenout&userId={userId}', codeName: 'status=screenout', description: 'Cointiply screenout exit.' },
+      { outcome: 'Quotafull', urlTemplate: 'https://www.baul.app/sis2/cointiply/modulo.php?status=quota&userId={userId}', codeName: 'status=quota', description: 'Cointiply quota full exit.' },
+      { outcome: 'Security / Bad Quality', urlTemplate: 'https://www.baul.app/sis2/cointiply/modulo.php?status=fraud&userId={userId}', codeName: 'status=fraud', description: 'Cointiply fraud/speed reject.' },
+    ],
+    methods: [
+      { name: 'Gateway Postback Verification', type: 'Callback', details: 'Direct S2S callback ping to credit user balance on completion.' },
+      { name: 'MD5 Hash Verification', type: 'Hashing', details: 'Validates request token integrity with MD5 signature digest.' },
+    ],
+    tokens: [
+      { token: '{userId}', mapsTo: 'User ID', syntax: '{userId}', example: 'coint_usr_9921' },
+      { token: '{survey_id}', mapsTo: 'Survey ID', syntax: '{survey_id}', example: 'COINT-SRV-882' },
+    ],
+    tips: [
+      'Ensure userId is correctly passed to all downstream offerwalls (BitLabs, CPX, TheoremReach) so Cointiply credits the reward automatically.',
+    ],
+    references: [
+      { title: 'Cointiply Rewards & Surveys', url: 'https://www.cointiply.com/' },
+      { title: 'Baul.app Cointiply Module', url: 'https://www.baul.app/sis2/cointiply/modulo.php' },
+    ],
+  },
 ];
 
 // Complete list of 34 Baul.app SIS2 & External Provider Endpoints
@@ -2188,6 +2236,21 @@ export const BAUL_SIS2_ENDPOINTS: BaulModuleEndpoint[] = [
     packetsCount: 1580,
     httpStatus: 200,
     trackedParams: ['pid', 'psid', 'hash'],
+  },
+  {
+    id: 'baul_ep_cointiply',
+    name: 'COINTIPLY Module',
+    provider: 'Cointiply',
+    modulePath: 'sis2/cointiply/modulo.php',
+    fullUrl: 'https://www.baul.app/sis2/cointiply/modulo.php',
+    category: 'Survey Platform',
+    description: 'Cointiply rewards platform and survey aggregator router.',
+    status: 'connected',
+    latencyMs: 39,
+    lastChecked: new Date().toISOString(),
+    packetsCount: 1920,
+    httpStatus: 200,
+    trackedParams: ['userId', 'survey_id', 'subId', 'token'],
   },
 ];
 

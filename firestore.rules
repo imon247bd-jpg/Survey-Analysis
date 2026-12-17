@@ -300,6 +300,47 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidHostingConnection(data, connectionId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'provider', 'label', 'projectOrAppId', 'accountOrRegion',
+          'siteUrl', 'status', 'hasDeployHook', 'lastCheckedAt', 'lastDeployAt',
+          'lastDeployMessage', 'addedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'provider', 'label', 'projectOrAppId', 'accountOrRegion',
+          'siteUrl', 'status', 'hasDeployHook', 'lastCheckedAt', 'lastDeployAt',
+          'lastDeployMessage', 'addedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == connectionId
+        && isValidId(data.id)
+        && data.ownerId is string
+        && (data.ownerId == request.auth.uid || isAdmin())
+        && data.provider in ['cloudflare', 'netlify', 'heroku', 'vercel', 'cloudways', 'cpanel_ftp']
+        && data.label is string
+        && data.label.size() >= 1
+        && data.label.size() <= 120
+        && data.projectOrAppId is string
+        && data.projectOrAppId.size() <= 160
+        && data.accountOrRegion is string
+        && data.accountOrRegion.size() <= 160
+        && data.siteUrl is string
+        && data.siteUrl.size() <= 500
+        && (data.siteUrl == '' || data.siteUrl.matches('^https?://.*'))
+        && data.status in ['connected', 'pending', 'error', 'paused']
+        && data.hasDeployHook is bool
+        && data.lastCheckedAt is string
+        && data.lastCheckedAt.size() <= 64
+        && data.lastDeployAt is string
+        && data.lastDeployAt.size() <= 64
+        && data.lastDeployMessage is string
+        && data.lastDeployMessage.size() <= 300
+        && data.addedBy is string
+        && data.addedBy.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Test Connection Guard ---
     match /test/{docId} {
       allow get: if true;
@@ -339,21 +380,40 @@ service cloud.firestore {
       allow list: if isAdmin() || (
         isSignedIn() && resource.data.email == request.auth.token.email
       );
-      allow create: if isAdmin()
-        && isValidId(inviteId)
+      allow create: if isValidId(inviteId)
         && isValidTeamInvite(incoming(), inviteId)
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-      allow update: if isAdmin()
-        && isValidId(inviteId)
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isVerifiedUser() &&
+            incoming().role in ['team_admin', 'moderator', 'worker', 'regular_user'] &&
+            incoming().role != 'admin' &&
+            request.auth.token.email == incoming().assignedBy
+          )
+        );
+      allow update: if isValidId(inviteId)
         && isValidTeamInvite(incoming(), inviteId)
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'email', 'role', 'assignedBy', 'notes', 'updatedAt'
-        ]);
-      allow delete: if isAdmin() && isValidId(inviteId);
+        ])
+        && (
+          isAdmin() ||
+          (
+            isVerifiedUser() &&
+            existing().role != 'admin' &&
+            incoming().role in ['team_admin', 'moderator', 'worker', 'regular_user'] &&
+            incoming().role != 'admin'
+          )
+        );
+      allow delete: if isValidId(inviteId) && (
+        isAdmin() ||
+        (isVerifiedUser() && resource.data.assignedBy == request.auth.token.email)
+      );
     }
 
     match /webhooks/{webhookId} {
@@ -512,6 +572,31 @@ service cloud.firestore {
           'domain', 'origin', 'label', 'category', 'status', 'addedBy', 'updatedAt'
         ]);
       allow delete: if isValidId(domainId) && isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /hostingConnections/{connectionId} {
+      allow get: if isValidId(connectionId) && isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(connectionId)
+        && isValidHostingConnection(incoming(), connectionId)
+        && (incoming().ownerId == request.auth.uid || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(connectionId)
+        && isValidHostingConnection(incoming(), connectionId)
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'provider', 'label', 'projectOrAppId', 'accountOrRegion', 'siteUrl',
+          'status', 'hasDeployHook', 'lastCheckedAt', 'lastDeployAt',
+          'lastDeployMessage', 'addedBy', 'updatedAt'
+        ]);
+      allow delete: if isValidId(connectionId) && isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
   }
 }

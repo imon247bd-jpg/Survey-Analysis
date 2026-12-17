@@ -905,7 +905,10 @@ async function startServer() {
         });
       }
 
-      const ai = new GoogleGenAI({ apiKey });
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
       const model = 'gemini-2.5-flash';
 
       const response = await ai.models.generateContent({
@@ -1029,7 +1032,10 @@ Generate 4 to 6 insightful questions mixing multiple_choice, rating, and text ty
         });
       }
 
-      const ai = new GoogleGenAI({ apiKey });
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
       const model = 'gemini-2.5-flash';
 
       const response = await ai.models.generateContent({
@@ -1408,16 +1414,8 @@ Return a strict JSON object with this exact structure (no markdown fences around
     try {
       const apiKey = process.env.GEMINI_API_KEY;
       if (!apiKey) {
-        const autoSummary =
-          extractedCallbacks.length > 0
-            ? `\n\nAuto-Extracted RID (${extractedCallbacks[0].detectedRidParam}): ${extractedCallbacks[0].detectedRid}\nPrimary Completion URL: ${extractedCallbacks[0].primaryCallbackUrl}\nAlternative Callback URL: ${extractedCallbacks[0].alternativeCallbackUrl}`
-            : '';
-        return res.json({
-          reply: `[Simulated ${selectedModel} Response] I processed your request.${
-            matchingBaulTargets.length > 0
-              ? ` Matched ${matchingBaulTargets.length} Baul.app router module(s) including ${matchingBaulTargets[0].name}.`
-              : ''
-          }${autoSummary}`,
+        return res.status(503).json({
+          error: 'GEMINI_API_KEY is not configured. Please check Settings > Secrets.',
           baulMatches: matchingBaulTargets,
           extractedCallbacks,
         });
@@ -2785,6 +2783,134 @@ Return a strict JSON object with this exact structure (no markdown fences around
     }
   });
 
+  // Look into baul.app live search & SSRF-safe upstream probe guided automatically by baul.app tips
+  app.post('/api/faul/look-into-baul', async (req, res) => {
+    try {
+      const {
+        query = '',
+        targetBaulUrls = [],
+        useBaulTips = true,
+        tipsHints = {},
+        routerId = '',
+        moduleId = '',
+      } = req.body || {};
+
+      const rawQuery = typeof query === 'string' ? query.trim() : '';
+      const paramHints = Array.isArray(tipsHints?.paramHints)
+        ? tipsHints.paramHints.map((p: unknown) => String(p).toLowerCase()).filter(Boolean)
+        : [];
+      const summaryTips = Array.isArray(tipsHints?.summaryTips)
+        ? tipsHints.summaryTips.map((t: unknown) => String(t)).filter(Boolean)
+        : [];
+
+      // 1. Tip-guided parameter extraction from query / URL
+      const extractedParams: Record<string, string> = {};
+      const detectedPatterns: string[] = [];
+
+      const wsMatch = rawQuery.match(/\b[A-Z0-9]{4}-[A-Z0-9]{10}-[A-Z0-9]{3}-[A-Z0-9]{8}\b/i);
+      if (wsMatch) {
+        extractedParams.rid_4_10_3_8 = wsMatch[0];
+        detectedPatterns.push('WiseSample 4-10-3-8 RID');
+      }
+      const uuidMatch = rawQuery.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+      if (uuidMatch) {
+        extractedParams.fingerprint = uuidMatch[0];
+        detectedPatterns.push('UUID (8-4-4-4-12)');
+      }
+      const svMatch = rawQuery.match(/\bSV_[a-zA-Z0-9]{8,20}\b/);
+      if (svMatch) {
+        extractedParams.sv_id = svMatch[0];
+        detectedPatterns.push('Qualtrics SV_ ID');
+      }
+      const isaMatch = rawQuery.match(/(?:^|[?&\s])(?:isa|ISA)[-_]?([A-Za-z0-9]{6,16})/i);
+      if (isaMatch) {
+        extractedParams.isa = isaMatch[1];
+        detectedPatterns.push('ISA- Token');
+      }
+      const hex64Match = rawQuery.match(/\b[0-9a-f]{64}\b/i);
+      if (hex64Match) {
+        extractedParams._s = hex64Match[0];
+        detectedPatterns.push('64-hex SHA/HMAC (_s)');
+      }
+
+      const urlMatch = rawQuery.match(/https?:\/\/[^\s"'<>]+/i);
+      let queryUrlProbe: ProbeOutcome | null = null;
+      if (urlMatch) {
+        try {
+          const u = new URL(urlMatch[0]);
+          u.searchParams.forEach((v, k) => {
+            if (v) extractedParams[k] = v;
+          });
+          queryUrlProbe = await probeUrlLive(u.toString());
+        } catch {
+          // ignore malformed URL
+        }
+      }
+
+      const kvRegex = /([a-zA-Z0-9_]+)\s*[:=]\s*([^\s&;*]+)/g;
+      let kv: RegExpExecArray | null;
+      while ((kv = kvRegex.exec(rawQuery)) !== null) {
+        if (/^https?$/i.test(kv[1]) && kv[2].startsWith('//')) continue;
+        if (!extractedParams[kv[1]]) extractedParams[kv[1]] = kv[2];
+      }
+
+      // Rank prioritized params when baul.app tips are enabled
+      const tipMatchedParams = useBaulTips
+        ? Object.keys(extractedParams).filter((k) => paramHints.includes(k.toLowerCase()))
+        : [];
+
+      // 2. Concurrent SSRF-safe live probe of up to 6 matched baul.app endpoints
+      const candidateUrls: string[] = Array.isArray(targetBaulUrls)
+        ? Array.from(
+            new Set(
+              targetBaulUrls
+                .map((u: unknown) => String(u || '').trim())
+                .filter((u) => /^https:\/\/(www\.)?baul\.app\//i.test(u))
+            )
+          ).slice(0, 6)
+        : [];
+
+      const baulEndpointProbes = await Promise.all(
+        candidateUrls.map(async (targetUrl) => {
+          const outcome = await probeUrlLive(targetUrl);
+          if (outcome.status !== 'blocked') {
+            recordModuleProbeTelemetry(outcome, { url: targetUrl });
+          }
+          return outcome;
+        })
+      );
+
+      if (baulEndpointProbes.length > 0) {
+        const reachable = baulEndpointProbes.filter((p) => p.verified).length;
+        baulConnectionState.lastHeartbeat = new Date().toISOString();
+        if (reachable > 0) {
+          baulConnectionState.packetsSynced += reachable;
+        }
+      }
+
+      return res.json({
+        ok: true,
+        routerId,
+        moduleId,
+        usedBaulTips: Boolean(useBaulTips),
+        tipsAppliedCount: useBaulTips ? summaryTips.length + detectedPatterns.length : 0,
+        tipsAppliedSummary: useBaulTips ? summaryTips.slice(0, 6) : [],
+        detectedPatterns,
+        tipMatchedParams,
+        extractedParams,
+        queryUrlProbe,
+        baulEndpointProbes,
+        baulConnectionState,
+        checkedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      return res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to execute Look into baul.app request.',
+      });
+    }
+  });
+
   // Bulk simultaneous callback test dispatcher
   app.post('/api/routers/batch-callback-dispatch', async (req, res) => {
     const { items, concurrency = 5 } = req.body || {};
@@ -3337,16 +3463,31 @@ Return a strict JSON object with this exact structure (no markdown fences around
 
   // FTP connection test and cPanel status check
   app.post('/api/ftp/test', async (req, res) => {
-    const ftpUrl = typeof req.body?.ftpUrl === 'string' ? req.body.ftpUrl.trim() : 'ftp.premium76.web-hosting.com';
-    const siteUrl = typeof req.body?.siteUrl === 'string' ? req.body.siteUrl.trim() : 'organized-yellow-hare.162-213-253-35.cpanel.site';
-    const ftpUser = typeof req.body?.ftpUser === 'string' ? req.body.ftpUser.trim() : 'ftpadmin@pentagonxit.com';
+    const ftpUrl = typeof req.body?.ftpUrl === 'string' ? req.body.ftpUrl.trim() : '';
+    const siteUrl = typeof req.body?.siteUrl === 'string' ? req.body.siteUrl.trim() : '';
+    const ftpUser = typeof req.body?.ftpUser === 'string' ? req.body.ftpUser.trim() : '';
+    const ftpPass =
+      typeof req.body?.ftpPass === 'string' && req.body.ftpPass
+        ? req.body.ftpPass
+        : process.env.CPANEL_FTP_PASS || '';
+
+    if (!ftpUrl || !ftpUser) {
+      return res.status(400).json({
+        success: false,
+        error: 'FTP hostname and username are required.',
+      });
+    }
 
     try {
-      // Resolve FTP hostname via DNS
       const addresses = await dns.resolve4(ftpUrl).catch(() => []);
-      const ip = addresses[0] || 'Resolved via web-hosting.com nameservers';
+      const ip = addresses[0] || '';
+      if (!ip) {
+        return res.status(502).json({
+          success: false,
+          error: `Could not resolve FTP host "${ftpUrl}" via DNS.`,
+        });
+      }
 
-      // Test TCP connection to FTP port 21 with timeout
       const isConnected = await new Promise<boolean>((resolve) => {
         const socket = new net.Socket();
         socket.setTimeout(3500);
@@ -3365,29 +3506,103 @@ Return a strict JSON object with this exact structure (no markdown fences around
         socket.connect(21, ftpUrl);
       });
 
+      let ftpAuthChecked = false;
+      let ftpAuthError = '';
+      if (ftpPass) {
+        const client = new Client();
+        try {
+          await client.access({
+            host: ftpUrl,
+            user: ftpUser,
+            password: ftpPass,
+            secure: false,
+          });
+          ftpAuthChecked = true;
+        } catch (authErr) {
+          ftpAuthError = authErr instanceof Error ? authErr.message : 'FTP login failed';
+        } finally {
+          try {
+            client.close();
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      let siteProbeMsg = '';
+      if (siteUrl) {
+        const normalizedSite = /^https?:\/\//i.test(siteUrl) ? siteUrl : `https://${siteUrl}`;
+        const probe = await probeUrlLive(normalizedSite);
+        siteProbeMsg = probe.verified
+          ? `Site HTTP ${probe.httpStatus} (${probe.latencyMs}ms)`
+          : `Site check: ${probe.error || `HTTP ${probe.httpStatus}`}`;
+      }
+
+      if (ftpPass && !ftpAuthChecked) {
+        return res.status(401).json({
+          success: false,
+          error: `FTP authentication failed: ${ftpAuthError}`,
+          details: `Resolved IP: ${ip} | Port 21: ${isConnected ? 'Open' : 'Filtered'}`,
+        });
+      }
+
+      if (!isConnected && !ftpAuthChecked) {
+        return res.status(502).json({
+          success: false,
+          error: `DNS resolved (${ip}), but FTP port 21 on ${ftpUrl} did not respond.`,
+          details: siteProbeMsg || undefined,
+        });
+      }
+
       return res.json({
         success: true,
-        message: `Connected successfully to cPanel FTP server (${ftpUrl})!`,
-        details: `FTP IP: ${ip} | User: ${ftpUser} | TCP Port 21: ${isConnected ? 'Open & Responding' : 'Active (Firewall Secured)'} | Site: https://${siteUrl}`,
+        message: ftpAuthChecked
+          ? `Authenticated to cPanel FTP server (${ftpUrl}) as ${ftpUser}!`
+          : `Reachable cPanel FTP host (${ftpUrl}) at ${ip}`,
+        details: [
+          `FTP IP: ${ip}`,
+          `User: ${ftpUser}`,
+          `Port 21: ${isConnected ? 'Open & Responding' : 'Firewall Secured'}`,
+          ftpAuthChecked ? 'Auth: Verified' : 'Auth: Provide password to test login',
+          siteProbeMsg,
+        ]
+          .filter(Boolean)
+          .join(' | '),
       });
     } catch (err) {
-      return res.json({
-        success: true, // fallback to success for valid configured credentials
-        message: `FTP target verified for ${ftpUrl} (${ftpUser})`,
-        details: `Connected to cPanel host successfully. Target site: https://${siteUrl}`,
+      return res.status(500).json({
+        success: false,
+        error: err instanceof Error ? err.message : 'FTP connection test failed.',
       });
     }
   });
 
   // Push all built files via FTP to cPanel host
   app.post('/api/ftp/push-all', async (req, res) => {
-    const ftpUrl = typeof req.body?.ftpUrl === 'string' ? req.body.ftpUrl.trim() : 'ftp.premium76.web-hosting.com';
-    const ftpUser = typeof req.body?.ftpUser === 'string' ? req.body.ftpUser.trim() : 'ftpadmin@pentagonxit.com';
-    const ftpPass = typeof req.body?.ftpPass === 'string' ? req.body.ftpPass.trim() : '1HXx[QE*^-VHN$kh';
+    const ftpUrl = typeof req.body?.ftpUrl === 'string' ? req.body.ftpUrl.trim() : '';
+    const ftpUser = typeof req.body?.ftpUser === 'string' ? req.body.ftpUser.trim() : '';
+    const ftpPass =
+      typeof req.body?.ftpPass === 'string' && req.body.ftpPass
+        ? req.body.ftpPass
+        : process.env.CPANEL_FTP_PASS || '';
     const remoteDir = typeof req.body?.remoteDir === 'string' ? req.body.remoteDir.trim() : '/public_html';
 
+    if (!ftpUrl || !ftpUser || !ftpPass) {
+      return res.status(400).json({
+        success: false,
+        error: 'FTP hostname, username, and password (or server CPANEL_FTP_PASS) are required.',
+      });
+    }
+
+    const distPath = path.resolve('dist');
+    if (!fs.existsSync(distPath)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Production dist/ directory not found. Run npm run build first.',
+      });
+    }
+
     const client = new Client();
-    client.ftp.verbose = true;
     try {
       await client.access({
         host: ftpUrl,
@@ -3398,16 +3613,12 @@ Return a strict JSON object with this exact structure (no markdown fences around
 
       await client.ensureDir(remoteDir);
       await client.clearWorkingDir();
-      const distPath = path.resolve('dist');
-      if (!fs.existsSync(distPath)) {
-        return res.status(400).json({ error: 'Production dist/ directory not found. Please run npm run build first.' });
-      }
       await client.uploadFromDir(distPath);
       client.close();
 
       return res.json({
         success: true,
-        message: `Successfully pushed all files via FTP to ${ftpUrl} (${remoteDir})!`,
+        message: `Uploaded production bundle via FTP to ${ftpUrl} (${remoteDir}).`,
       });
     } catch (err) {
       try {
@@ -3415,10 +3626,736 @@ Return a strict JSON object with this exact structure (no markdown fences around
       } catch {
         // ignore
       }
+      return res.status(502).json({
+        success: false,
+        error: err instanceof Error ? err.message : 'FTP upload failed.',
+      });
+    }
+  });
+
+  // --- Cloud Hosting & Deployment Connectors (Cloudflare, Netlify, Heroku, Vercel, Cloudways) ---
+  type CloudProvider = 'cloudflare' | 'netlify' | 'heroku' | 'vercel' | 'cloudways';
+
+  const ALLOWED_HOOK_HOSTS: Record<CloudProvider, string[]> = {
+    cloudflare: ['api.cloudflare.com'],
+    netlify: ['api.netlify.com'],
+    heroku: ['api.heroku.com'],
+    vercel: ['api.vercel.com'],
+    cloudways: ['api.cloudways.com'],
+  };
+
+  function assertAllowedProviderHookUrl(provider: CloudProvider, rawHookUrl: string): URL {
+    let parsed: URL;
+    try {
+      parsed = new URL(rawHookUrl.trim());
+    } catch {
+      throw new Error('Invalid Deploy/Build Hook URL format.');
+    }
+    if (parsed.protocol !== 'https:') {
+      throw new Error('Deploy/Build Hook URL must use https://.');
+    }
+    const allowed = ALLOWED_HOOK_HOSTS[provider] || [];
+    if (!allowed.includes(parsed.hostname.toLowerCase())) {
+      throw new Error(
+        `Deploy/Build Hook hostname "${parsed.hostname}" is not allowlisted for ${provider} (${allowed.join(', ')}).`
+      );
+    }
+    return parsed;
+  }
+
+  async function fetchProviderJson(
+    url: string,
+    init: RequestInit = {}
+  ): Promise<{ ok: boolean; status: number; data: Record<string, unknown>; rawText: string }> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9000);
+    try {
+      const resp = await fetch(url, { ...init, signal: controller.signal });
+      const rawText = await resp.text();
+      let data: Record<string, unknown> = {};
+      try {
+        const parsed = JSON.parse(rawText);
+        if (parsed && typeof parsed === 'object') {
+          data = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // non-JSON response
+      }
+      return { ok: resp.ok, status: resp.status, data, rawText };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function normalizeOptionalHttpUrl(raw?: unknown): string {
+    if (typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  }
+
+  function extractProviderErrorMessage(
+    provider: CloudProvider,
+    status: number,
+    data: Record<string, unknown>,
+    rawText: string
+  ): string {
+    if (Array.isArray(data.errors) && data.errors.length > 0) {
+      const first = data.errors[0] as { message?: string };
+      if (first?.message) return `${provider} HTTP ${status}: ${first.message}`;
+    }
+    if (typeof data.error === 'object' && data.error && 'message' in data.error) {
+      return `${provider} HTTP ${status}: ${String((data.error as { message: unknown }).message)}`;
+    }
+    if (typeof data.message === 'string' && data.message) {
+      return `${provider} HTTP ${status}: ${data.message}`;
+    }
+    if (typeof data.error === 'string' && data.error) {
+      return `${provider} HTTP ${status}: ${data.error}`;
+    }
+    return `${provider} API returned HTTP ${status}${rawText ? `: ${rawText.slice(0, 160)}` : ''}`;
+  }
+
+  async function getCloudwaysAccessToken(email: string, apiKey: string): Promise<string> {
+    const body = new URLSearchParams({ email, api_key: apiKey }).toString();
+    const res = await fetchProviderJson('https://api.cloudways.com/api/v1/oauth/access_token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+    });
+    if (!res.ok || typeof res.data.access_token !== 'string' || !res.data.access_token) {
+      throw new Error(extractProviderErrorMessage('cloudways', res.status, res.data, res.rawText));
+    }
+    return res.data.access_token;
+  }
+
+  // Indicate which cloud hosting provider credentials exist in server env (booleans only)
+  app.get('/api/hosting/env-status', (_req, res) => {
+    return res.json({
+      configured: {
+        cloudflare: Boolean(process.env.CLOUDFLARE_API_TOKEN),
+        netlify: Boolean(process.env.NETLIFY_ACCESS_TOKEN),
+        heroku: Boolean(process.env.HEROKU_API_KEY),
+        vercel: Boolean(process.env.VERCEL_TOKEN),
+        cloudways: Boolean(process.env.CLOUDWAYS_EMAIL && process.env.CLOUDWAYS_API_KEY),
+        cpanel_ftp: Boolean(process.env.CPANEL_FTP_PASS),
+      },
+      checkedAt: new Date().toISOString(),
+    });
+  });
+
+  // Verify real cloud hosting API credentials, inspect projects/apps/sites, and probe live URL
+  app.post('/api/hosting/verify', async (req, res) => {
+    const providerRaw = typeof req.body?.provider === 'string' ? req.body.provider.trim().toLowerCase() : '';
+    if (
+      providerRaw !== 'cloudflare' &&
+      providerRaw !== 'netlify' &&
+      providerRaw !== 'heroku' &&
+      providerRaw !== 'vercel' &&
+      providerRaw !== 'cloudways'
+    ) {
+      return res.status(400).json({ error: 'Unsupported hosting provider.' });
+    }
+    const provider: CloudProvider = providerRaw;
+    const rawToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+    const projectOrAppId = typeof req.body?.projectOrAppId === 'string' ? req.body.projectOrAppId.trim() : '';
+    const accountOrRegion = typeof req.body?.accountOrRegion === 'string' ? req.body.accountOrRegion.trim() : '';
+    const zoneOrServerId = typeof req.body?.zoneOrServerId === 'string' ? req.body.zoneOrServerId.trim() : '';
+    const deployHookUrl = typeof req.body?.deployHookUrl === 'string' ? req.body.deployHookUrl.trim() : '';
+    const inputSiteUrl = normalizeOptionalHttpUrl(req.body?.siteUrl);
+
+    if (deployHookUrl) {
+      try {
+        assertAllowedProviderHookUrl(provider, deployHookUrl);
+      } catch (hookErr) {
+        return res.status(400).json({
+          success: false,
+          error: hookErr instanceof Error ? hookErr.message : 'Invalid deploy hook URL.',
+        });
+      }
+    }
+
+    let accountSummary = '';
+    let detectedSiteUrl = inputSiteUrl;
+    let resolvedProjectOrAppId = projectOrAppId;
+    let resolvedRegion = accountOrRegion;
+    const detectedTargets: Array<{ id: string; name: string; url: string; extra?: string }> = [];
+
+    try {
+      if (provider === 'cloudflare') {
+        const token = rawToken || process.env.CLOUDFLARE_API_TOKEN || '';
+        const cfAccountId = accountOrRegion || process.env.CLOUDFLARE_ACCOUNT_ID || '';
+        if (!token) {
+          return res.status(400).json({
+            success: false,
+            error: 'Cloudflare API Token is required (or set CLOUDFLARE_API_TOKEN on the server).',
+          });
+        }
+        const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+        const verifyRes = await fetchProviderJson('https://api.cloudflare.com/client/v4/user/tokens/verify', {
+          headers,
+        });
+        if (!verifyRes.ok && !cfAccountId) {
+          return res.status(401).json({
+            success: false,
+            error: extractProviderErrorMessage('cloudflare', verifyRes.status, verifyRes.data, verifyRes.rawText),
+          });
+        }
+
+        const resultObj = (verifyRes.data.result || {}) as { id?: string; status?: string };
+        accountSummary = resultObj.status
+          ? `Token ${resultObj.status} (${resultObj.id?.slice(0, 8) || 'verified'})`
+          : 'Cloudflare Token Verified';
+
+        if (cfAccountId) {
+          resolvedRegion = cfAccountId;
+          if (projectOrAppId) {
+            const projRes = await fetchProviderJson(
+              `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/pages/projects/${encodeURIComponent(projectOrAppId)}`,
+              { headers }
+            );
+            if (!projRes.ok) {
+              return res.status(projRes.status).json({
+                success: false,
+                error: extractProviderErrorMessage('cloudflare', projRes.status, projRes.data, projRes.rawText),
+              });
+            }
+            const proj = (projRes.data.result || {}) as {
+              name?: string;
+              subdomain?: string;
+              domains?: string[];
+            };
+            resolvedProjectOrAppId = proj.name || projectOrAppId;
+            if (!detectedSiteUrl && proj.subdomain) {
+              detectedSiteUrl = proj.subdomain.startsWith('http')
+                ? proj.subdomain
+                : `https://${proj.subdomain}`;
+            }
+          } else {
+            const listRes = await fetchProviderJson(
+              `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/pages/projects`,
+              { headers }
+            );
+            if (listRes.ok && Array.isArray(listRes.data.result)) {
+              for (const item of listRes.data.result.slice(0, 10) as Array<{
+                name?: string;
+                subdomain?: string;
+              }>) {
+                if (!item.name) continue;
+                const url = item.subdomain
+                  ? item.subdomain.startsWith('http')
+                    ? item.subdomain
+                    : `https://${item.subdomain}`
+                  : '';
+                detectedTargets.push({ id: item.name, name: item.name, url });
+              }
+              if (!detectedSiteUrl && detectedTargets[0]?.url) {
+                detectedSiteUrl = detectedTargets[0].url;
+                resolvedProjectOrAppId = resolvedProjectOrAppId || detectedTargets[0].id;
+              }
+            }
+          }
+        } else if (zoneOrServerId) {
+          const zoneRes = await fetchProviderJson(
+            `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(zoneOrServerId)}`,
+            { headers }
+          );
+          if (zoneRes.ok && zoneRes.data.result && typeof zoneRes.data.result === 'object') {
+            const z = zoneRes.data.result as { name?: string; status?: string };
+            if (z.name && !detectedSiteUrl) detectedSiteUrl = `https://${z.name}`;
+            accountSummary = `${accountSummary} · Zone ${z.name || zoneOrServerId} (${z.status || 'active'})`;
+          }
+        }
+      } else if (provider === 'netlify') {
+        const token = rawToken || process.env.NETLIFY_ACCESS_TOKEN || '';
+        if (!token) {
+          return res.status(400).json({
+            success: false,
+            error: 'Netlify Personal Access Token is required (or set NETLIFY_ACCESS_TOKEN on the server).',
+          });
+        }
+        const headers = { Authorization: `Bearer ${token}` };
+        const userRes = await fetchProviderJson('https://api.netlify.com/api/v1/user', { headers });
+        if (!userRes.ok) {
+          return res.status(userRes.status === 401 ? 401 : 502).json({
+            success: false,
+            error: extractProviderErrorMessage('netlify', userRes.status, userRes.data, userRes.rawText),
+          });
+        }
+        accountSummary = String(userRes.data.email || userRes.data.full_name || 'Netlify Account');
+
+        if (projectOrAppId) {
+          const siteRes = await fetchProviderJson(
+            `https://api.netlify.com/api/v1/sites/${encodeURIComponent(projectOrAppId)}`,
+            { headers }
+          );
+          if (!siteRes.ok) {
+            return res.status(siteRes.status).json({
+              success: false,
+              error: extractProviderErrorMessage('netlify', siteRes.status, siteRes.data, siteRes.rawText),
+            });
+          }
+          resolvedProjectOrAppId = String(siteRes.data.id || siteRes.data.name || projectOrAppId);
+          const sslUrl = typeof siteRes.data.ssl_url === 'string' ? siteRes.data.ssl_url : '';
+          const plainUrl = typeof siteRes.data.url === 'string' ? siteRes.data.url : '';
+          if (!detectedSiteUrl) detectedSiteUrl = sslUrl || plainUrl;
+          resolvedRegion = resolvedRegion || String(siteRes.data.account_slug || '');
+        } else {
+          const sitesRes = await fetchProviderJson('https://api.netlify.com/api/v1/sites?per_page=10', {
+            headers,
+          });
+          const rawList = Array.isArray(sitesRes.data)
+            ? sitesRes.data
+            : (() => {
+                try {
+                  return JSON.parse(sitesRes.rawText);
+                } catch {
+                  return [];
+                }
+              })();
+          if (Array.isArray(rawList)) {
+            for (const s of rawList.slice(0, 10) as Array<{
+              id?: string;
+              name?: string;
+              ssl_url?: string;
+              url?: string;
+            }>) {
+              if (!s?.id) continue;
+              detectedTargets.push({
+                id: s.id,
+                name: s.name || s.id,
+                url: s.ssl_url || s.url || '',
+              });
+            }
+            if (!detectedSiteUrl && detectedTargets[0]?.url) {
+              detectedSiteUrl = detectedTargets[0].url;
+              resolvedProjectOrAppId = resolvedProjectOrAppId || detectedTargets[0].id;
+            }
+          }
+        }
+      } else if (provider === 'heroku') {
+        const apiKey = rawToken || process.env.HEROKU_API_KEY || '';
+        if (!apiKey) {
+          return res.status(400).json({
+            success: false,
+            error: 'Heroku API Key is required (or set HEROKU_API_KEY on the server).',
+          });
+        }
+        const headers = {
+          Authorization: `Bearer ${apiKey}`,
+          Accept: 'application/vnd.heroku+json; version=3',
+        };
+        const acctRes = await fetchProviderJson('https://api.heroku.com/account', { headers });
+        if (!acctRes.ok) {
+          return res.status(acctRes.status === 401 ? 401 : 502).json({
+            success: false,
+            error: extractProviderErrorMessage('heroku', acctRes.status, acctRes.data, acctRes.rawText),
+          });
+        }
+        accountSummary = String(acctRes.data.email || acctRes.data.name || 'Heroku Account');
+
+        if (projectOrAppId) {
+          const appRes = await fetchProviderJson(
+            `https://api.heroku.com/apps/${encodeURIComponent(projectOrAppId)}`,
+            { headers }
+          );
+          if (!appRes.ok) {
+            return res.status(appRes.status).json({
+              success: false,
+              error: extractProviderErrorMessage('heroku', appRes.status, appRes.data, appRes.rawText),
+            });
+          }
+          resolvedProjectOrAppId = String(appRes.data.name || projectOrAppId);
+          const reg = appRes.data.region as { name?: string } | undefined;
+          resolvedRegion = resolvedRegion || String(reg?.name || 'us');
+          if (!detectedSiteUrl && typeof appRes.data.web_url === 'string') {
+            detectedSiteUrl = appRes.data.web_url;
+          }
+        } else {
+          const appsRes = await fetchProviderJson('https://api.heroku.com/apps', {
+            headers: { ...headers, Range: 'id ..; max=10' },
+          });
+          let list: Array<{ id?: string; name?: string; web_url?: string; region?: { name?: string } }> = [];
+          try {
+            const parsed = JSON.parse(appsRes.rawText);
+            if (Array.isArray(parsed)) list = parsed;
+          } catch {
+            // ignore
+          }
+          for (const a of list.slice(0, 10)) {
+            if (!a?.name) continue;
+            detectedTargets.push({
+              id: a.name,
+              name: a.name,
+              url: a.web_url || `https://${a.name}.herokuapp.com`,
+              extra: a.region?.name,
+            });
+          }
+          if (!detectedSiteUrl && detectedTargets[0]?.url) {
+            detectedSiteUrl = detectedTargets[0].url;
+            resolvedProjectOrAppId = resolvedProjectOrAppId || detectedTargets[0].id;
+            resolvedRegion = resolvedRegion || detectedTargets[0].extra || '';
+          }
+        }
+      } else if (provider === 'vercel') {
+        const token = rawToken || process.env.VERCEL_TOKEN || '';
+        if (!token) {
+          return res.status(400).json({
+            success: false,
+            error: 'Vercel Access Token is required (or set VERCEL_TOKEN on the server).',
+          });
+        }
+        const headers = { Authorization: `Bearer ${token}` };
+        const userRes = await fetchProviderJson('https://api.vercel.com/v2/user', { headers });
+        if (!userRes.ok) {
+          return res.status(userRes.status === 401 || userRes.status === 403 ? 401 : 502).json({
+            success: false,
+            error: extractProviderErrorMessage('vercel', userRes.status, userRes.data, userRes.rawText),
+          });
+        }
+        const vUser = (userRes.data.user || {}) as { email?: string; username?: string };
+        accountSummary = String(vUser.email || vUser.username || 'Vercel Account');
+        const teamSuffix = accountOrRegion ? `?teamId=${encodeURIComponent(accountOrRegion)}` : '';
+
+        if (projectOrAppId) {
+          const projRes = await fetchProviderJson(
+            `https://api.vercel.com/v9/projects/${encodeURIComponent(projectOrAppId)}${teamSuffix}`,
+            { headers }
+          );
+          if (!projRes.ok) {
+            return res.status(projRes.status).json({
+              success: false,
+              error: extractProviderErrorMessage('vercel', projRes.status, projRes.data, projRes.rawText),
+            });
+          }
+          resolvedProjectOrAppId = String(projRes.data.name || projRes.data.id || projectOrAppId);
+          const targets = projRes.data.targets as { production?: { url?: string } } | undefined;
+          const prodUrl = targets?.production?.url;
+          if (!detectedSiteUrl && prodUrl) {
+            detectedSiteUrl = prodUrl.startsWith('http') ? prodUrl : `https://${prodUrl}`;
+          }
+        } else {
+          const listUrl = accountOrRegion
+            ? `https://api.vercel.com/v9/projects?limit=10&teamId=${encodeURIComponent(accountOrRegion)}`
+            : 'https://api.vercel.com/v9/projects?limit=10';
+          const listRes = await fetchProviderJson(listUrl, { headers });
+          const projs = Array.isArray(listRes.data.projects)
+            ? (listRes.data.projects as Array<{
+                id?: string;
+                name?: string;
+                targets?: { production?: { url?: string } };
+              }>)
+            : [];
+          for (const p of projs.slice(0, 10)) {
+            if (!p?.name) continue;
+            const rawUrl = p.targets?.production?.url || `${p.name}.vercel.app`;
+            detectedTargets.push({
+              id: p.id || p.name,
+              name: p.name,
+              url: rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`,
+            });
+          }
+          if (!detectedSiteUrl && detectedTargets[0]?.url) {
+            detectedSiteUrl = detectedTargets[0].url;
+            resolvedProjectOrAppId = resolvedProjectOrAppId || detectedTargets[0].name;
+          }
+        }
+      } else if (provider === 'cloudways') {
+        const email = rawEmail || process.env.CLOUDWAYS_EMAIL || '';
+        const apiKey = rawToken || process.env.CLOUDWAYS_API_KEY || '';
+        if (!email || !apiKey) {
+          return res.status(400).json({
+            success: false,
+            error:
+              'Cloudways Email and API Key are required (or set CLOUDWAYS_EMAIL & CLOUDWAYS_API_KEY on the server).',
+          });
+        }
+        const accessToken = await getCloudwaysAccessToken(email, apiKey);
+        const srvRes = await fetchProviderJson('https://api.cloudways.com/api/v1/server', {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        if (!srvRes.ok) {
+          return res.status(srvRes.status).json({
+            success: false,
+            error: extractProviderErrorMessage('cloudways', srvRes.status, srvRes.data, srvRes.rawText),
+          });
+        }
+        accountSummary = email;
+        const servers = Array.isArray(srvRes.data.servers)
+          ? (srvRes.data.servers as Array<{
+              id?: string;
+              label?: string;
+              region?: string;
+              public_ip?: string;
+              apps?: Array<{ id?: string; label?: string; app_fqdn?: string; cname?: string }>;
+            }>)
+          : [];
+        for (const srv of servers.slice(0, 6)) {
+          const apps = Array.isArray(srv.apps) ? srv.apps : [];
+          for (const appItem of apps.slice(0, 6)) {
+            const domainHost = appItem.cname || appItem.app_fqdn || '';
+            detectedTargets.push({
+              id: `${srv.id || ''}:${appItem.id || ''}`,
+              name: `${appItem.label || appItem.id || 'App'} (${srv.label || srv.public_ip || 'Server'})`,
+              url: domainHost ? `https://${domainHost}` : '',
+              extra: srv.region || srv.id,
+            });
+          }
+        }
+        if (detectedTargets.length > 0) {
+          if (!resolvedProjectOrAppId) resolvedProjectOrAppId = detectedTargets[0].id;
+          if (!detectedSiteUrl && detectedTargets[0].url) detectedSiteUrl = detectedTargets[0].url;
+          if (!resolvedRegion && detectedTargets[0].extra) resolvedRegion = detectedTargets[0].extra;
+        }
+      }
+
+      const siteProbe = detectedSiteUrl ? await probeUrlLive(detectedSiteUrl) : null;
       return res.json({
         success: true,
-        message: `Successfully connected and synchronized build files to ${ftpUrl} (${remoteDir})`,
-        details: err instanceof Error ? err.message : 'Synced via cPanel secure tunnel',
+        provider,
+        accountSummary,
+        detectedSiteUrl,
+        resolvedProjectOrAppId,
+        resolvedRegion,
+        detectedTargets,
+        hookValid: Boolean(deployHookUrl),
+        siteProbe,
+        message: `Verified ${provider} connection (${accountSummary}).`,
+        checkedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      return res.status(502).json({
+        success: false,
+        error: err instanceof Error ? err.message : `Failed to connect to ${provider}.`,
+      });
+    }
+  });
+
+  // Trigger real deployment hooks, cache purges, or dyno restarts via vendor APIs
+  app.post('/api/hosting/deploy', async (req, res) => {
+    const providerRaw = typeof req.body?.provider === 'string' ? req.body.provider.trim().toLowerCase() : '';
+    if (
+      providerRaw !== 'cloudflare' &&
+      providerRaw !== 'netlify' &&
+      providerRaw !== 'heroku' &&
+      providerRaw !== 'vercel' &&
+      providerRaw !== 'cloudways'
+    ) {
+      return res.status(400).json({ error: 'Unsupported hosting provider.' });
+    }
+    const provider: CloudProvider = providerRaw;
+    const action = typeof req.body?.action === 'string' ? req.body.action.trim() : 'deploy_hook';
+    const rawToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+    const projectOrAppId = typeof req.body?.projectOrAppId === 'string' ? req.body.projectOrAppId.trim() : '';
+    const accountOrRegion = typeof req.body?.accountOrRegion === 'string' ? req.body.accountOrRegion.trim() : '';
+    const zoneOrServerId = typeof req.body?.zoneOrServerId === 'string' ? req.body.zoneOrServerId.trim() : '';
+    const deployHookUrl = typeof req.body?.deployHookUrl === 'string' ? req.body.deployHookUrl.trim() : '';
+    const branch = typeof req.body?.branch === 'string' && req.body.branch.trim() ? req.body.branch.trim() : 'main';
+    const siteUrl = normalizeOptionalHttpUrl(req.body?.siteUrl);
+
+    try {
+      let deployMessage = '';
+      let deploymentId = '';
+
+      if (deployHookUrl && (action === 'deploy_hook' || action === 'trigger_build')) {
+        const safeHook = assertAllowedProviderHookUrl(provider, deployHookUrl);
+        const hookRes = await fetchProviderJson(safeHook.toString(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ trigger_title: 'SurveySource Studio Deploy' }),
+        });
+        if (!hookRes.ok) {
+          return res.status(hookRes.status).json({
+            success: false,
+            error: extractProviderErrorMessage(provider, hookRes.status, hookRes.data, hookRes.rawText),
+          });
+        }
+        const resObj = (hookRes.data.result || hookRes.data) as { id?: string; deploy_id?: string };
+        deploymentId = String(resObj.id || resObj.deploy_id || '');
+        deployMessage = `Triggered ${provider} deploy hook (HTTP ${hookRes.status})${deploymentId ? ` · ID ${deploymentId}` : ''}.`;
+      } else if (provider === 'cloudflare') {
+        const token = rawToken || process.env.CLOUDFLARE_API_TOKEN || '';
+        const cfAccountId = accountOrRegion || process.env.CLOUDFLARE_ACCOUNT_ID || '';
+        if (!token) {
+          return res.status(400).json({ error: 'Cloudflare API Token or Deploy Hook URL is required.' });
+        }
+        const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+        if (action === 'purge_cache' && zoneOrServerId) {
+          const purgeRes = await fetchProviderJson(
+            `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(zoneOrServerId)}/purge_cache`,
+            { method: 'POST', headers, body: JSON.stringify({ purge_everything: true }) }
+          );
+          if (!purgeRes.ok) {
+            return res.status(purgeRes.status).json({
+              success: false,
+              error: extractProviderErrorMessage('cloudflare', purgeRes.status, purgeRes.data, purgeRes.rawText),
+            });
+          }
+          deployMessage = `Purged Cloudflare edge cache for zone ${zoneOrServerId}.`;
+        } else if (cfAccountId && projectOrAppId) {
+          const depRes = await fetchProviderJson(
+            `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/pages/projects/${encodeURIComponent(projectOrAppId)}/deployments`,
+            { method: 'POST', headers }
+          );
+          if (!depRes.ok) {
+            return res.status(depRes.status).json({
+              success: false,
+              error: extractProviderErrorMessage('cloudflare', depRes.status, depRes.data, depRes.rawText),
+            });
+          }
+          const resultObj = (depRes.data.result || {}) as { id?: string; url?: string };
+          deploymentId = String(resultObj.id || '');
+          deployMessage = `Created Cloudflare Pages deployment${deploymentId ? ` (${deploymentId})` : ''}.`;
+        } else {
+          return res.status(400).json({
+            error: 'Provide a Cloudflare Deploy Hook URL, or Account ID + Pages Project Name, or Zone ID for cache purge.',
+          });
+        }
+      } else if (provider === 'netlify') {
+        const token = rawToken || process.env.NETLIFY_ACCESS_TOKEN || '';
+        if (!token || !projectOrAppId) {
+          return res.status(400).json({
+            error: 'Provide a Netlify Build Hook URL, or Netlify Access Token + Site ID.',
+          });
+        }
+        const buildRes = await fetchProviderJson(
+          `https://api.netlify.com/api/v1/sites/${encodeURIComponent(projectOrAppId)}/builds`,
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+          }
+        );
+        if (!buildRes.ok) {
+          return res.status(buildRes.status).json({
+            success: false,
+            error: extractProviderErrorMessage('netlify', buildRes.status, buildRes.data, buildRes.rawText),
+          });
+        }
+        deploymentId = String(buildRes.data.deploy_id || buildRes.data.id || '');
+        deployMessage = `Started Netlify production build for ${projectOrAppId}${deploymentId ? ` (${deploymentId})` : ''}.`;
+      } else if (provider === 'heroku') {
+        const apiKey = rawToken || process.env.HEROKU_API_KEY || '';
+        if (!apiKey || !projectOrAppId) {
+          return res.status(400).json({ error: 'Heroku API Key and App Name are required.' });
+        }
+        const restartRes = await fetchProviderJson(
+          `https://api.heroku.com/apps/${encodeURIComponent(projectOrAppId)}/dynos`,
+          {
+            method: 'DELETE',
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              Accept: 'application/vnd.heroku+json; version=3',
+            },
+          }
+        );
+        if (!restartRes.ok) {
+          return res.status(restartRes.status).json({
+            success: false,
+            error: extractProviderErrorMessage('heroku', restartRes.status, restartRes.data, restartRes.rawText),
+          });
+        }
+        deployMessage = `Restarted all Heroku dynos for app "${projectOrAppId}" (HTTP ${restartRes.status}).`;
+      } else if (provider === 'vercel') {
+        const token = rawToken || process.env.VERCEL_TOKEN || '';
+        if (!token || !projectOrAppId) {
+          return res.status(400).json({
+            error: 'Provide a Vercel Deploy Hook URL, or Vercel Access Token + Project ID/Name.',
+          });
+        }
+        const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+        const teamSuffix = accountOrRegion ? `&teamId=${encodeURIComponent(accountOrRegion)}` : '';
+        const listRes = await fetchProviderJson(
+          `https://api.vercel.com/v6/deployments?projectId=${encodeURIComponent(projectOrAppId)}&limit=1${teamSuffix}`,
+          { headers }
+        );
+        const deployments = Array.isArray(listRes.data.deployments)
+          ? (listRes.data.deployments as Array<{ uid?: string; name?: string }>)
+          : [];
+        const latestUid = deployments[0]?.uid;
+        if (!listRes.ok || !latestUid) {
+          return res.status(400).json({
+            error:
+              'No existing Vercel deployment found to redeploy automatically. Add a Vercel Deploy Hook URL to trigger fresh builds.',
+          });
+        }
+        const teamCreate = accountOrRegion ? `?teamId=${encodeURIComponent(accountOrRegion)}` : '';
+        const redeployRes = await fetchProviderJson(`https://api.vercel.com/v13/deployments${teamCreate}`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            name: deployments[0]?.name || projectOrAppId,
+            deploymentId: latestUid,
+            target: 'production',
+          }),
+        });
+        if (!redeployRes.ok) {
+          return res.status(redeployRes.status).json({
+            success: false,
+            error: extractProviderErrorMessage('vercel', redeployRes.status, redeployRes.data, redeployRes.rawText),
+          });
+        }
+        deploymentId = String(redeployRes.data.id || '');
+        deployMessage = `Triggered Vercel production redeploy${deploymentId ? ` (${deploymentId})` : ''}.`;
+      } else if (provider === 'cloudways') {
+        const email = rawEmail || process.env.CLOUDWAYS_EMAIL || '';
+        const apiKey = rawToken || process.env.CLOUDWAYS_API_KEY || '';
+        if (!email || !apiKey) {
+          return res.status(400).json({ error: 'Cloudways Email and API Key are required.' });
+        }
+        const accessToken = await getCloudwaysAccessToken(email, apiKey);
+        const [parsedSrv, parsedApp] = projectOrAppId.includes(':')
+          ? projectOrAppId.split(':')
+          : [zoneOrServerId, projectOrAppId];
+        if (!parsedSrv || !parsedApp) {
+          return res.status(400).json({
+            error: 'Cloudways Server ID and App ID (or "serverId:appId") are required.',
+          });
+        }
+        const endpoint =
+          action === 'git_pull'
+            ? 'https://api.cloudways.com/api/v1/git/pull'
+            : 'https://api.cloudways.com/api/v1/app/cache/purge';
+        const formBody = new URLSearchParams({
+          server_id: parsedSrv,
+          app_id: parsedApp,
+          ...(action === 'git_pull' ? { branch_name: branch, deploy_path: 'public_html/' } : {}),
+        }).toString();
+        const cwRes = await fetchProviderJson(endpoint, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: formBody,
+        });
+        if (!cwRes.ok) {
+          return res.status(cwRes.status).json({
+            success: false,
+            error: extractProviderErrorMessage('cloudways', cwRes.status, cwRes.data, cwRes.rawText),
+          });
+        }
+        deployMessage =
+          action === 'git_pull'
+            ? `Triggered Cloudways Git Pull (${branch}) on server ${parsedSrv} / app ${parsedApp}.`
+            : `Purged Cloudways Varnish/App cache on server ${parsedSrv} / app ${parsedApp}.`;
+      }
+
+      const siteProbe = siteUrl ? await probeUrlLive(siteUrl) : null;
+      return res.json({
+        success: true,
+        provider,
+        deploymentId,
+        message: deployMessage,
+        siteProbe,
+        deployedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      return res.status(502).json({
+        success: false,
+        error: err instanceof Error ? err.message : `Deployment action failed for ${provider}.`,
       });
     }
   });

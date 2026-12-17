@@ -26,21 +26,26 @@ import {
   batchUpdateSurveys,
   batchUpdateWebhooks,
   deleteDataSource,
+  deleteHostingConnection,
   deleteSurvey,
   deleteSurveyResponse,
   deleteWebhook,
   ensureUserProfile,
   isAdminEmail,
   listAuthorizedDomains,
+  listHostingConnections,
   listRouterKeys,
   listUserDataSources,
   listUserSurveys,
   listWebhooks,
   loadStarterWorkspacePack,
+  saveAuthorizedDomain,
   saveDataSource,
+  saveHostingConnection,
   saveRouterKeyDoc,
   saveSurvey,
   saveWebhook,
+  subscribeHostingConnections,
   subscribeUserDataSources,
   subscribeUserSurveys,
   subscribeWebhooks,
@@ -48,6 +53,7 @@ import {
 import {
   ROLE_DEFINITIONS,
   type DataSourceDoc,
+  type HostingConnectionDoc,
   type SurveyDoc,
   type UserRole,
   type WebhookConfig,
@@ -69,6 +75,7 @@ import { GlobalSearchBar } from './components/GlobalSearchBar';
 import { GeminiChatWidget } from './components/GeminiChatWidget';
 import { FaulAppConsole } from './components/FaulAppConsole';
 import { ExportConfigsModal } from './components/ExportConfigsModal';
+import { CloudHostingModal } from './components/CloudHostingModal';
 
 function AppWorkspace() {
   const [authReady, setAuthReady] = useState(false);
@@ -91,9 +98,11 @@ function AppWorkspace() {
   const [seeding, setSeeding] = useState(false);
 
   const [webhooks, setWebhooks] = useState<WebhookConfig[]>([]);
+  const [hostingConnections, setHostingConnections] = useState<HostingConnectionDoc[]>([]);
   const [showWebhooksModal, setShowWebhooksModal] = useState(false);
   const [showTeamRolesModal, setShowTeamRolesModal] = useState(false);
   const [showExportConfigsModal, setShowExportConfigsModal] = useState(false);
+  const [showCloudHostingModal, setShowCloudHostingModal] = useState(false);
   const [token, setToken] = useState<string | null>(null);
 
   const [editingSurvey, setEditingSurvey] = useState<SurveyDoc | null>(null);
@@ -261,14 +270,16 @@ function AppWorkspace() {
         sharedAdminFlag ?? (userRole === 'admin' || isAdminEmail(user?.email));
       setLoadingWorkspace(true);
       try {
-        const [loadedSurveys, loadedSources, loadedWh] = await Promise.all([
+        const [loadedSurveys, loadedSources, loadedWh, loadedHosting] = await Promise.all([
           listUserSurveys(uid, 50, effectiveSharedAdmin),
           listUserDataSources(uid, effectiveSharedAdmin),
           listWebhooks(uid, effectiveSharedAdmin),
+          listHostingConnections(uid, effectiveSharedAdmin).catch(() => []),
         ]);
         setSurveys(loadedSurveys);
         setDataSources(loadedSources);
         setWebhooks(loadedWh);
+        setHostingConnections(loadedHosting);
         void syncWebhooksToServer(uid, loadedWh, effectiveSharedAdmin);
         if (effectiveSharedAdmin) {
           void syncAdminSecurityRegistries(uid, loadedSources);
@@ -299,6 +310,7 @@ function AppWorkspace() {
         setSurveys([]);
         setDataSources([]);
         setWebhooks([]);
+        setHostingConnections([]);
       }
     });
     return unsubscribe;
@@ -329,10 +341,15 @@ function AppWorkspace() {
       void syncWebhooksToServer(currentUid, nextWebhooks, isAdmin);
     });
 
+    const unsubHosting = subscribeHostingConnections(currentUid, isAdmin, (nextConnections) => {
+      setHostingConnections(nextConnections);
+    });
+
     return () => {
       unsubSurveys();
       unsubSources();
       unsubWebhooks();
+      unsubHosting();
     };
   }, [authReady, currentUid, isAdmin, syncWebhooksToServer]);
 
@@ -501,6 +518,61 @@ function AppWorkspace() {
         />
       )}
 
+      {showCloudHostingModal && (
+        <CloudHostingModal
+          connections={hostingConnections}
+          userEmail={user.email || ''}
+          onSaveConnection={async (payload) => {
+            const existing = payload.id
+              ? hostingConnections.find((c) => c.id === payload.id)
+              : undefined;
+            await saveHostingConnection(user.uid, {
+              ...payload,
+              ownerId: existing?.ownerId || user.uid,
+              addedBy: user.email || SYNCED_ADMIN_EMAILS[0],
+            });
+            showToast(`Saved ${payload.label} hosting connection.`);
+          }}
+          onDeleteConnection={async (connectionId) => {
+            await deleteHostingConnection(connectionId);
+            showToast('Hosting connection removed.');
+          }}
+          onAuthorizeOrigin={async (url, label) => {
+            try {
+              const candidate = /^https?:\/\//i.test(url) ? url : `https://${url}`;
+              const parsed = new URL(candidate);
+              const domain = parsed.host.toLowerCase();
+              const origin = `${parsed.protocol}//${parsed.host}`;
+              await saveAuthorizedDomain(user.uid, {
+                domain,
+                origin,
+                label,
+                category: 'app_runtime',
+                status: 'authorized',
+                addedBy: user.email || SYNCED_ADMIN_EMAILS.join(' & '),
+              });
+              await fetch('/api/security/domains/authorize', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  domain: origin,
+                  label,
+                  category: 'app_runtime',
+                  addedBy: user.email || SYNCED_ADMIN_EMAILS.join(' & '),
+                }),
+              });
+            } catch {
+              // ignore malformed domain
+            }
+          }}
+          onCopyText={(text, label) => {
+            navigator.clipboard?.writeText(text).catch(() => undefined);
+            showToast(label ? `${label} copied.` : 'Copied to clipboard.');
+          }}
+          onClose={() => setShowCloudHostingModal(false)}
+        />
+      )}
+
       {toastMessage && (
         <div
           role="status"
@@ -556,6 +628,8 @@ function AppWorkspace() {
             showToast(`Deleted ${count} jumper(s).`);
           }}
           onOpenExportConfigs={() => setShowExportConfigsModal(true)}
+          onOpenCloudHosting={() => setShowCloudHostingModal(true)}
+          hostingConnectionsCount={hostingConnections.length}
           onCopyLink={handleCopyLink}
           onOpenWebhooks={() => setShowWebhooksModal(true)}
           onOpenTeamRoles={() => setShowTeamRolesModal(true)}
@@ -603,6 +677,8 @@ function AppWorkspace() {
       onOpenWebhooks={() => setShowWebhooksModal(true)}
       onOpenTeamRoles={() => setShowTeamRolesModal(true)}
       onOpenExportConfigs={() => setShowExportConfigsModal(true)}
+      onOpenCloudHosting={() => setShowCloudHostingModal(true)}
+      connectedHostingCount={hostingConnections.filter((c) => c.status === 'connected').length}
       onSignOut={handleSignOut}
       topSearchSlot={
         <GlobalSearchBar
@@ -731,6 +807,8 @@ function AppWorkspace() {
             setActiveTab('jumpers');
           }}
           onOpenExportConfigs={() => setShowExportConfigsModal(true)}
+          onOpenCloudHosting={() => setShowCloudHostingModal(true)}
+          hostingConnections={hostingConnections}
           onBatchImportSources={async (payloads) => {
             const res = await batchSaveDataSources(user.uid, payloads, dataSources);
             await refreshWorkspace(user.uid, isAdmin);

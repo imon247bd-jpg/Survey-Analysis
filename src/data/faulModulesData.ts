@@ -691,9 +691,78 @@ const ROUTER_EXTRA_GENERATORS: Record<string, ExtraGeneratorDef[]> = {
   baul_theoremreach: [{ name: 'TheoremReach S2S', primaryKey: 'uid', cryptoAlgorithm: 'hmac-sha256', signatureFieldKey: 'hash' }],
 };
 
+function buildParamsMethodsSubModule(router: BaulRouterItem): FaulSubModuleSpec {
+  const short = router.shortLabel || router.routerCode || router.provider;
+  const primaryInput =
+    router.inputs.find((i) => i.role === 'Respondent ID') ||
+    router.inputs[0] || {
+      param: 'psid',
+      description: 'Respondent ID token',
+      required: true,
+      role: 'Respondent ID' as const,
+      example: 'resp_90124',
+    };
+  const safeBase = router.baseUrl.includes('baul.app')
+    ? `https://router.faul.app/${(router.routerCode || 'core').toLowerCase()}/start`
+    : router.baseUrl;
+
+  const coreFieldKeys = [
+    { key: primaryInput.param, label: `${primaryInput.param.toUpperCase()} (${primaryInput.description})`, placeholder: primaryInput.example, required: true },
+    { key: 'survey_id', label: 'SURVEY_ID (Campaign / Study ID)', placeholder: `${(router.routerCode || 'SPEC2').slice(0, 5)}-9904`, required: false },
+    { key: 'RISN', label: 'RISN (7-9 Digit Respondent ID)', placeholder: '26900001', required: false },
+    { key: 'transaction_id', label: 'TRANSACTION_ID (12-digit / Mapping ID)', placeholder: '323633826708', required: false },
+    { key: 'token', label: 'TOKEN (Gateway / Callback Token)', placeholder: 'tok_spec2_881a', required: false },
+    { key: 'K2', label: 'K2 (Manual HASH / K2 Verification Key)', placeholder: 'k2_sig_910', required: false },
+    { key: 'supplier_code', label: 'SUPPLIER_CODE (Supplier Partner Code)', placeholder: 'PS_SUP_09', required: false },
+  ];
+  const dedupedFields: FaulModuleFieldSpec[] = [];
+  const seenKeys = new Set<string>();
+  for (const f of coreFieldKeys) {
+    if (!seenKeys.has(f.key.toLowerCase())) {
+      seenKeys.add(f.key.toLowerCase());
+      dedupedFields.push(f);
+    }
+  }
+
+  return {
+    id: `${router.id}_params_methods_generator`,
+    name: 'Params & Methods Generator',
+    group: 'generators',
+    status: 'operational',
+    searchPlaceholder: `Paste partial ${short} URL or click Params & Methods to synthesize missing survey_id / RISN / transaction_id / K2 / supplier_code...`,
+    primaryTokenLabel: primaryInput.param.toUpperCase(),
+    primaryFieldKey: primaryInput.param,
+    exampleTokenValue: primaryInput.example,
+    exampleUrl: `${safeBase}?survey_id=${(router.routerCode || 'SPEC2').slice(0, 5)}-9904&${primaryInput.param}=${encodeURIComponent(primaryInput.example)}&transaction_id=323633826708&supplier_code=PS_SUP_09`,
+    tipSummary: `${short} Params & Methods Generator — repairs missing/disappeared IDs across Gateway, HASH, POSTBACK, PureScore, MD5 & RST methods with baul.app directory cross-check.`,
+    cryptoAlgorithm: 'hmac-sha256',
+    signatureFieldKey: 'K2',
+    whatToCheck: [
+      { label: 'Params Coverage', code: 'survey_id, RISN, transaction_id, token, K2, supplier_code', detail: 'Verify every required router & method parameter is populated before exit.' },
+      { label: 'Active Methods', code: router.methods.map((m) => m.name).slice(0, 3).join(' · ') || 'Gateway · HASH · POSTBACK', detail: 'Confirm return codes (st=21/18/19, RIS=10/20, rst=1/2/3) and hash signatures match.' },
+      ...router.outputs.slice(0, 1).map((o) => ({
+        label: o.outcome,
+        code: o.codeName || o.outcome.toUpperCase(),
+        detail: o.description,
+      })),
+    ],
+    quickFlow: [
+      'Open the Params & Methods workbench or paste a partial/broken URL above.',
+      'Select missing IDs (survey_id, RISN, transaction_id, token, K2, supplier_code) and router Methods.',
+      'Cross-check generated parameters with baul.app tips, WHAT TO CHECK & Search Jumper macros.',
+    ],
+    howToExtract: [
+      'Extracts query keys (?survey_id=, ?RISN=, ?transaction_id=, ?token=, ?K2=, ?supplier_code=) and UUID 8-4-4-4-12 patterns.',
+      ...router.tips.slice(0, 2),
+    ],
+    fields: dedupedFields,
+    buildExitUrls: (vals, r, extra) => buildGenericExits(vals, r, primaryInput.param, extra),
+  };
+}
+
 export function getModulesForRouter(router: BaulRouterItem): FaulSubModuleSpec[] {
   if (router.id === 'baul_cint') {
-    return CINT_SUBMODULES;
+    return [...CINT_SUBMODULES, buildParamsMethodsSubModule(router)];
   }
 
   const modes = router.moduleModes && router.moduleModes.length > 0 ? router.moduleModes : ['Hostname', 'Generator'];
@@ -922,6 +991,10 @@ export function getModulesForRouter(router: BaulRouterItem): FaulSubModuleSpec[]
       fields: baseFields,
       buildExitUrls: (vals, r, extra) => buildGenericExits(vals, r, primaryInput.param, extra),
     });
+  }
+
+  if (router.id !== 'baul_inicio') {
+    specs.push(buildParamsMethodsSubModule(router));
   }
 
   return specs;

@@ -445,6 +445,51 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "HostingConnection": {
+      "title": "Cloud Hosting Connection",
+      "description": "Non-secret cloud hosting and deployment target metadata for Cloudflare, Netlify, Heroku, Vercel, Cloudways, and cPanel FTP.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "provider": {
+          "type": "string",
+          "enum": ["cloudflare", "netlify", "heroku", "vercel", "cloudways", "cpanel_ftp"]
+        },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "projectOrAppId": { "type": "string", "maxLength": 160 },
+        "accountOrRegion": { "type": "string", "maxLength": 160 },
+        "siteUrl": { "type": "string", "maxLength": 500 },
+        "status": {
+          "type": "string",
+          "enum": ["connected", "pending", "error", "paused"]
+        },
+        "hasDeployHook": { "type": "boolean" },
+        "lastCheckedAt": { "type": "string", "maxLength": 64 },
+        "lastDeployAt": { "type": "string", "maxLength": 64 },
+        "lastDeployMessage": { "type": "string", "maxLength": 300 },
+        "addedBy": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "provider",
+        "label",
+        "projectOrAppId",
+        "accountOrRegion",
+        "siteUrl",
+        "status",
+        "hasDeployHook",
+        "lastCheckedAt",
+        "lastDeployAt",
+        "lastDeployMessage",
+        "addedBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -495,6 +540,12 @@
         "$ref": "#/entities/AuthorizedDomain"
       },
       "description": "Authorized application and router origins synchronized across primary admins."
+    },
+    "/hostingConnections/{connectionId}": {
+      "schema": {
+        "$ref": "#/entities/HostingConnection"
+      },
+      "description": "Non-secret cloud hosting and deployment configurations synchronized across owners and primary admins."
     }
   }
 }

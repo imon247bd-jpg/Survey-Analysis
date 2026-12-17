@@ -16,6 +16,7 @@
 7. **Temporal Integrity & Path Hardening**: All document IDs must match `^[a-zA-Z0-9_\-]+$` (1–128 chars). All timestamps (`createdAt`, `updatedAt`, `submittedAt`) must equal `request.time`.
 8. **Synced Key Metadata & Authorized Domains**: `/routerKeys/{keyId}` stores only SHA-256 key digests, masked previews, fingerprints, and grace rotation metadata (never plaintext secrets or private service account keys), synchronized solely across verified owners and primary admins (`imon247bd@gmail.com` & `muhaminuli@gmail.com`). `/authorizedDomains/{domainId}` maintains validated HTTP(S) origins synchronized across the same admin accounts.
 9. **Server-Side SSRF Defense**: Outbound HTTP probes and webhook dispatches block non-HTTP(S) schemes, localhost/loopback hosts, link-local metadata endpoints (`169.254.0.0/16`), and private IPv4/IPv6 ranges.
+10. **Non-Secret Cloud Hosting Registry**: `/hostingConnections/{connectionId}` stores only provider IDs, non-secret project/app names, public site URLs, status, and audit timestamps (API tokens, keys, FTP passwords, and secret deploy hook URLs are never written to Firestore or client storage).
 
 ## 2. Adversarial Payloads (The Dirty Dozen)
 

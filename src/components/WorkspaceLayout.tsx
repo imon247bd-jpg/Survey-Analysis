@@ -5,6 +5,7 @@ import {
   BarChart3,
   Bell,
   Bot,
+  Cloud,
   Download,
   FileSpreadsheet,
   GitBranch,
@@ -39,6 +40,8 @@ interface WorkspaceLayoutProps {
   onOpenWebhooks?: () => void;
   onOpenTeamRoles?: () => void;
   onOpenExportConfigs?: () => void;
+  onOpenCloudHosting?: () => void;
+  connectedHostingCount?: number;
   onSignOut: () => void;
   topSearchSlot?: React.ReactNode;
   children: React.ReactNode;
@@ -67,6 +70,8 @@ export function WorkspaceLayout({
   onOpenWebhooks,
   onOpenTeamRoles,
   onOpenExportConfigs,
+  onOpenCloudHosting,
+  connectedHostingCount = 0,
   onSignOut,
   topSearchSlot,
   children,
@@ -171,6 +176,27 @@ export function WorkspaceLayout({
           >
             <Shield className="w-4 h-4 shrink-0 text-slate-500" />
             <span>User & Permissions</span>
+          </button>
+        )}
+
+        {onOpenCloudHosting && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenCloudHosting();
+              setMobileMenuOpen(false);
+            }}
+            className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-3">
+              <Cloud className="w-4 h-4 shrink-0 text-sky-500" />
+              <span>Cloud Hosting</span>
+            </span>
+            {connectedHostingCount > 0 && (
+              <span className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-emerald-100 text-emerald-700">
+                {connectedHostingCount}
+              </span>
+            )}
           </button>
         )}
       </nav>

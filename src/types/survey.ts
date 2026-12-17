@@ -278,3 +278,30 @@ export interface AuthorizedDomainDoc {
   updatedAt?: unknown;
 }
 
+export type HostingProviderId =
+  | 'cloudflare'
+  | 'netlify'
+  | 'heroku'
+  | 'vercel'
+  | 'cloudways'
+  | 'cpanel_ftp';
+
+export type HostingConnectionStatus = 'connected' | 'pending' | 'error' | 'paused';
+
+export interface HostingConnectionDoc {
+  id: string;
+  ownerId: string;
+  provider: HostingProviderId;
+  label: string;
+  projectOrAppId: string;
+  accountOrRegion: string;
+  siteUrl: string;
+  status: HostingConnectionStatus;
+  hasDeployHook: boolean;
+  lastCheckedAt: string;
+  lastDeployAt: string;
+  lastDeployMessage: string;
+  addedBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}

@@ -96,6 +96,17 @@ import {
 } from '../lib/urlRouter';
 import { BulkActionBar } from './BulkActionBar';
 import { GeminiChatWidget } from './GeminiChatWidget';
+import { LookIntoBaulModal } from './LookIntoBaulModal';
+import { ParamsMethodsGeneratorModal } from './ParamsMethodsGeneratorModal';
+import type { BaulLookupFinding, BaulLookupFilters } from '../lib/baulLookupEngine';
+import {
+  CORE_METHOD_TOGGLES,
+  CORE_PRIORITY_PARAM_KEYS,
+  buildFullMethodsCatalog,
+  buildFullParamsCatalog,
+  generateValueForParam,
+  synthesizeParamsAndMethods,
+} from '../lib/paramsMethodsGenerator';
 
 interface ImportSourcePayload {
   id?: string;
@@ -178,6 +189,8 @@ interface FaulAppConsoleProps {
   ) => Promise<void>;
   onBatchDeleteDataSources?: (sourceIds: string[]) => Promise<void>;
   onOpenExportConfigs?: () => void;
+  onOpenCloudHosting?: () => void;
+  hostingConnectionsCount?: number;
   onCopyLink: (url: string) => void;
   onOpenWebhooks: () => void;
   onOpenTeamRoles: () => void;
@@ -272,6 +285,8 @@ export function FaulAppConsole({
   onBatchUpdateDataSources,
   onBatchDeleteDataSources,
   onOpenExportConfigs,
+  onOpenCloudHosting,
+  hostingConnectionsCount = 0,
   onCopyLink,
   onOpenWebhooks,
   onOpenTeamRoles,
@@ -389,7 +404,61 @@ export function FaulAppConsole({
   const [showCustomManager, setShowCustomManager] = useState(false);
   const [selectedCustomIds, setSelectedCustomIds] = useState<string[]>([]);
   const [selectedHistoryIds, setSelectedHistoryIds] = useState<string[]>([]);
+  const [historyFilterQuery, setHistoryFilterQuery] = useState('');
   const [showAssistantDrawer, setShowAssistantDrawer] = useState(false);
+  const [showParamsMethodsModal, setShowParamsMethodsModal] = useState(false);
+  const [paramsMethodsSeedQuery, setParamsMethodsSeedQuery] = useState<string | null>(null);
+  const [lookIntoBaulState, setLookIntoBaulState] = useState<{
+    open: boolean;
+    initialQuery: string;
+    initialProvider: string;
+    initialStatus: BaulLookupFilters['status'];
+    initialScope: BaulLookupFilters['scope'];
+    initialMode: BaulLookupFilters['mode'];
+    sourceContextLabel: string;
+  }>({
+    open: false,
+    initialQuery: '',
+    initialProvider: 'ALL',
+    initialStatus: 'ALL',
+    initialScope: 'all',
+    initialMode: 'ALL',
+    sourceContextLabel: '',
+  });
+
+  const openLookIntoBaul = (opts?: {
+    query?: string;
+    provider?: string;
+    status?: BaulLookupFilters['status'];
+    scope?: BaulLookupFilters['scope'];
+    mode?: BaulLookupFilters['mode'];
+    sourceContextLabel?: string;
+  }) => {
+    setLookIntoBaulState({
+      open: true,
+      initialQuery: opts?.query ?? '',
+      initialProvider: opts?.provider ?? 'ALL',
+      initialStatus: opts?.status ?? 'ALL',
+      initialScope: opts?.scope ?? 'all',
+      initialMode: opts?.mode ?? 'ALL',
+      sourceContextLabel: opts?.sourceContextLabel ?? 'FAUL.APP',
+    });
+  };
+
+  const handleApplyBaulFinding = (finding: BaulLookupFinding, queryOrToken?: string) => {
+    setSelectedRouter(finding.router);
+    setSelectedModuleId(finding.module.id);
+    setViewMode('workspace');
+    setRecentRouterId(finding.router.id);
+    setManualFieldValues({});
+    if (queryOrToken && queryOrToken.trim()) {
+      handleJumperInputChange(queryOrToken.trim());
+    }
+    setSavedNotice(
+      `Applied baul.app finding "${finding.routerLabel} · ${finding.module.name}" with baul.app tips.`
+    );
+    setTimeout(() => setSavedNotice(null), 3500);
+  };
 
   const makeDefaultJumperForm = (router: BaulRouterItem): CustomJumperFormInput => ({
     routerId: router.id,
@@ -530,6 +599,32 @@ export function FaulAppConsole({
     }
   }, [activeModule.cryptoAlgorithm]);
 
+  // Dedicated inline Params & Methods Generator state (when activeModule ends with _params_methods_generator)
+  const [inlineEnabledMethods, setInlineEnabledMethods] = useState<string[]>([
+    'Gateway',
+    'POSTBACK',
+  ]);
+  const [inlineAutoBaul, setInlineAutoBaul] = useState(true);
+  const [inlineBaulCrossStatus, setInlineBaulCrossStatus] = useState<{
+    loading: boolean;
+    checkedAt?: string;
+    tipMatchedParams: string[];
+    detectedPatterns: string[];
+  }>({
+    loading: false,
+    tipMatchedParams: [],
+    detectedPatterns: [],
+  });
+
+  const inlineParamsCatalog = useMemo(
+    () => buildFullParamsCatalog(visibleRouters),
+    [visibleRouters]
+  );
+  const inlineMethodsCatalog = useMemo(
+    () => buildFullMethodsCatalog(visibleRouters),
+    [visibleRouters]
+  );
+
   // Live probe & dispatch verification state
   const [probingLive, setProbingLive] = useState(false);
   const [liveProbeResult, setLiveProbeResult] = useState<ProbeSummary | null>(null);
@@ -661,8 +756,175 @@ export function FaulAppConsole({
     return map;
   }, [customExtraParams]);
 
+  const isParamsMethodsModuleActive = activeModule.id.endsWith('_params_methods_generator');
+
+  const inlineGeneratorResult = useMemo(() => {
+    if (!isParamsMethodsModuleActive) return null;
+    const selectedKeys = Array.from(
+      new Set([
+        ...CORE_PRIORITY_PARAM_KEYS,
+        ...activeModule.fields.map((f) => f.key),
+        ...customExtraParams.map((p) => p.key),
+      ])
+    ).filter(Boolean);
+
+    return synthesizeParamsAndMethods({
+      router: selectedRouter,
+      module: activeModule,
+      routers: visibleRouters,
+      userDataSources,
+      paramsCatalog: inlineParamsCatalog,
+      methodsCatalog: inlineMethodsCatalog,
+      selectedParamKeys: selectedKeys,
+      selectedMethodNames: inlineEnabledMethods,
+      manualValues: { ...extraParamsMap, ...manualFieldValues },
+      inboundRawText: jumperSearchInput,
+      activeMacro: selectedMacro,
+      isAdmin,
+      computedHashOverride: cryptoResult || undefined,
+    });
+  }, [
+    isParamsMethodsModuleActive,
+    activeModule,
+    customExtraParams,
+    selectedRouter,
+    visibleRouters,
+    userDataSources,
+    inlineParamsCatalog,
+    inlineMethodsCatalog,
+    inlineEnabledMethods,
+    extraParamsMap,
+    manualFieldValues,
+    jumperSearchInput,
+    selectedMacro,
+    isAdmin,
+    cryptoResult,
+  ]);
+
+  useEffect(() => {
+    if (!isParamsMethodsModuleActive || !inlineAutoBaul || !inlineGeneratorResult) return;
+    const timer = setTimeout(async () => {
+      setInlineBaulCrossStatus((prev) => ({ ...prev, loading: true }));
+      try {
+        const res = await fetch('/api/faul/look-into-baul', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            query: inlineGeneratorResult.reconstructedInputUrl,
+            routerId: selectedRouter.id,
+            moduleId: activeModule.id,
+            useBaulTips: true,
+            targetBaulUrls: inlineGeneratorResult.baulDirectoryMatches
+              .slice(0, 3)
+              .map((m) => m.baulModuleUrl),
+            tipsHints: {
+              paramHints: inlineGeneratorResult.entries.map((e) => e.key),
+              summaryTips: [activeModule.tipSummary, ...selectedRouter.tips].slice(0, 4),
+            },
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          setInlineBaulCrossStatus({
+            loading: false,
+            checkedAt: data.checkedAt || new Date().toISOString(),
+            tipMatchedParams: Array.isArray(data.tipMatchedParams) ? data.tipMatchedParams : [],
+            detectedPatterns: Array.isArray(data.detectedPatterns) ? data.detectedPatterns : [],
+          });
+        } else {
+          setInlineBaulCrossStatus((prev) => ({ ...prev, loading: false }));
+        }
+      } catch {
+        setInlineBaulCrossStatus((prev) => ({ ...prev, loading: false }));
+      }
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [
+    isParamsMethodsModuleActive,
+    inlineAutoBaul,
+    inlineGeneratorResult,
+    selectedRouter,
+    activeModule,
+  ]);
+
+  const handleToggleInlineMethod = (methodName: string) => {
+    const exists = inlineEnabledMethods.includes(methodName);
+    setInlineEnabledMethods((prev) =>
+      exists ? prev.filter((n) => n !== methodName) : [...prev, methodName]
+    );
+    if (!exists) {
+      if (methodName === 'MD5 Hash Verification') setCryptoAlgo('md5');
+      else if (methodName === 'HASH' && cryptoAlgo === 'md5') setCryptoAlgo('hmac-sha256');
+
+      const toggleMeta = CORE_METHOD_TOGGLES.find((t) => t.name === methodName);
+      if (toggleMeta) {
+        const fieldKeysLower = new Set(activeModule.fields.map((f) => f.key.toLowerCase()));
+        const nextManual = { ...manualFieldValues };
+        const nextExtras = [...customExtraParams];
+        for (const pKey of toggleMeta.injectedParams) {
+          const existingVal =
+            nextManual[pKey] ||
+            extraction.extractedParams[pKey] ||
+            nextExtras.find((x) => x.key.toLowerCase() === pKey.toLowerCase())?.value;
+          if (!existingVal) {
+            const val = generateValueForParam(pKey, selectedRouter, activeModule, selectedMacro);
+            if (fieldKeysLower.has(pKey.toLowerCase())) {
+              nextManual[pKey] = val;
+            } else {
+              nextExtras.push({ key: pKey, value: val });
+            }
+          }
+        }
+        setManualFieldValues(nextManual);
+        setCustomExtraParams(nextExtras);
+      }
+    }
+  };
+
+  const handleInlineSynthesizeMissing = () => {
+    const fieldKeysLower = new Set(activeModule.fields.map((f) => f.key.toLowerCase()));
+    const nextManual: Record<string, string> = { ...manualFieldValues };
+    const nextExtrasMap = new Map(customExtraParams.map((p) => [p.key.toLowerCase(), p]));
+
+    for (const pKey of [...CORE_PRIORITY_PARAM_KEYS, ...activeModule.fields.map((f) => f.key)]) {
+      const current =
+        nextManual[pKey] ||
+        extraction.extractedParams[pKey] ||
+        nextExtrasMap.get(pKey.toLowerCase())?.value;
+      if (!current || !String(current).trim()) {
+        const val = generateValueForParam(pKey, selectedRouter, activeModule, selectedMacro);
+        if (fieldKeysLower.has(pKey.toLowerCase())) {
+          nextManual[pKey] = val;
+        } else {
+          nextExtrasMap.set(pKey.toLowerCase(), { key: pKey, value: val });
+        }
+      }
+    }
+    setManualFieldValues(nextManual);
+    setCustomExtraParams(Array.from(nextExtrasMap.values()));
+    if (!jumperSearchInput.trim() && inlineGeneratorResult) {
+      setJumperSearchInput(inlineGeneratorResult.reconstructedInputUrl);
+    }
+    setSavedNotice(
+      `Synthesized missing IDs & applied ${inlineEnabledMethods.length} method(s) with automated baul.app check.`
+    );
+    setTimeout(() => setSavedNotice(null), 3200);
+  };
+
   // Build live jumper exit URLs
   const exitUrls = useMemo(() => {
+    if (isParamsMethodsModuleActive && inlineGeneratorResult) {
+      const raw = inlineGeneratorResult.exitUrls;
+      if (!selectedMacro) return raw;
+      return {
+        complete: applyRespondentMacroToUrl(raw.complete, selectedMacro),
+        terminate: applyRespondentMacroToUrl(raw.terminate, selectedMacro),
+        quotafull: applyRespondentMacroToUrl(raw.quotafull, selectedMacro),
+        security: applyRespondentMacroToUrl(raw.security, selectedMacro),
+        postbackUrl: applyRespondentMacroToUrl(raw.postbackUrl, selectedMacro),
+      };
+    }
+
     const raw = activeModule.buildExitUrls(
       extraction.extractedParams,
       selectedRouter,
@@ -675,7 +937,15 @@ export function FaulAppConsole({
       quotafull: applyRespondentMacroToUrl(raw.quotafull, selectedMacro),
       security: applyRespondentMacroToUrl(raw.security, selectedMacro),
     };
-  }, [activeModule, extraction.extractedParams, selectedRouter, selectedMacro, extraParamsMap]);
+  }, [
+    isParamsMethodsModuleActive,
+    inlineGeneratorResult,
+    activeModule,
+    extraction.extractedParams,
+    selectedRouter,
+    selectedMacro,
+    extraParamsMap,
+  ]);
 
   const routerTitle = cleanLabel(selectedRouter, isAdmin);
 
@@ -1158,6 +1428,16 @@ export function FaulAppConsole({
             <span className="hidden sm:inline">+ ADD JUMPER</span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => setShowParamsMethodsModal(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-violet-500/20 border border-violet-500/45 text-violet-200 hover:bg-violet-500/30 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            title="Open Params & Methods ID Generator with baul.app Cross-Check"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-violet-300" />
+            <span className="hidden md:inline">Params &amp; Methods</span>
+          </button>
+
           {onOpenExportConfigs && (
             <button
               type="button"
@@ -1287,6 +1567,23 @@ export function FaulAppConsole({
                 >
                   Team &amp; Permissions
                 </button>
+                {onOpenCloudHosting && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWorkspaceMenuOpen(false);
+                      onOpenCloudHosting();
+                    }}
+                    className="w-full px-3 py-2 text-left text-xs text-sky-300 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
+                  >
+                    <span>Cloud Hosting &amp; Deploy</span>
+                    {hostingConnectionsCount > 0 && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-emerald-500/20 text-emerald-300">
+                        {hostingConnectionsCount}
+                      </span>
+                    )}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -1385,6 +1682,30 @@ export function FaulAppConsole({
                 </button>
                 <button
                   type="button"
+                  onClick={() =>
+                    openLookIntoBaul({
+                      query: moduleGridSearch,
+                      status: gridMaintFilterOnly ? 'maintenance' : 'ALL',
+                      scope: gridFilterMode === 'pinned' ? 'pinned' : 'all',
+                      sourceContextLabel: 'Available Modules Listing',
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-500/20 border border-emerald-500/45 text-emerald-200 hover:bg-emerald-500/30 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  title="Search inside baul.app using baul.app tips & current filters"
+                >
+                  <Globe className="w-3.5 h-3.5 text-emerald-300" />
+                  <span>Look into baul.app</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowParamsMethodsModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-violet-500/20 border border-violet-500/45 text-violet-200 hover:bg-violet-500/30 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-violet-300" />
+                  <span>Params &amp; Methods</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setViewMode('workspace')}
                   className="px-3 py-1.5 text-xs font-medium rounded-lg bg-violet-600/20 border border-violet-500/40 text-violet-200 hover:bg-violet-600/30 transition-colors cursor-pointer"
                 >
@@ -1407,8 +1728,23 @@ export function FaulAppConsole({
 
             {/* Responsive Cards Grid */}
             {filteredGridRouters.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-800 bg-[#0b1121]/60 py-10 text-center text-xs text-slate-400">
-                No modules match your current filter.
+              <div className="rounded-xl border border-dashed border-slate-800 bg-[#0b1121]/60 py-10 text-center space-y-3 text-xs text-slate-400">
+                <p>No modules match your current filter.</p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openLookIntoBaul({
+                      query: moduleGridSearch,
+                      status: gridMaintFilterOnly ? 'maintenance' : 'ALL',
+                      scope: gridFilterMode === 'pinned' ? 'pinned' : 'all',
+                      sourceContextLabel: 'Filtered Modules Empty State',
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer"
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  <span>Look into baul.app with Tips</span>
+                </button>
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-7 gap-3">
@@ -1802,6 +2138,21 @@ export function FaulAppConsole({
                     )}
                     <button
                       type="button"
+                      onClick={() =>
+                        openLookIntoBaul({
+                          query: moduleChipFilter,
+                          provider: selectedRouter.provider,
+                          scope: 'current_router',
+                          sourceContextLabel: `${routerTitle} Module Listing`,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/25 text-[11px] font-semibold text-emerald-200 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Globe className="w-3 h-3" />
+                      <span>Look into baul.app</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={openNewJumperModal}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/25 text-[11px] font-semibold text-emerald-200 cursor-pointer"
                     >
@@ -1883,6 +2234,21 @@ export function FaulAppConsole({
                         />
                         <span>Select All Synced Custom Jumpers ({allCustomModuleDocs.length})</span>
                       </label>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openLookIntoBaul({
+                            query: moduleChipFilter,
+                            status: 'custom',
+                            scope: 'all',
+                            sourceContextLabel: 'Synced Custom Jumpers',
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/25 text-[11px] font-semibold text-emerald-200 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Globe className="w-3 h-3" />
+                        <span>Look into baul.app</span>
+                      </button>
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
@@ -2083,22 +2449,39 @@ export function FaulAppConsole({
                   )}
                   <span className="text-slate-400">{activeModule.tipSummary}</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => toggleSubModuleMaintenance(activeModule)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium whitespace-nowrap cursor-pointer ${
-                    activeModule.status === 'maintenance'
-                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/25'
-                      : 'bg-amber-500/10 border-amber-500/35 text-amber-200 hover:bg-amber-500/20'
-                  }`}
-                >
-                  <AlertTriangle className="w-3 h-3" />
-                  <span>
-                    {activeModule.status === 'maintenance'
-                      ? 'Clear Maintenance Flag'
-                      : 'Flag Maintenance'}
-                  </span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openLookIntoBaul({
+                        query: activeModule.name,
+                        provider: selectedRouter.provider,
+                        scope: 'current_router',
+                        sourceContextLabel: `${routerTitle} Tips`,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/25 text-emerald-200 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+                  >
+                    <Globe className="w-3 h-3" />
+                    <span>Look into baul.app</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleSubModuleMaintenance(activeModule)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium whitespace-nowrap cursor-pointer ${
+                      activeModule.status === 'maintenance'
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/25'
+                        : 'bg-amber-500/10 border-amber-500/35 text-amber-200 hover:bg-amber-500/20'
+                    }`}
+                  >
+                    <AlertTriangle className="w-3 h-3" />
+                    <span>
+                      {activeModule.status === 'maintenance'
+                        ? 'Clear Maintenance Flag'
+                        : 'Flag Maintenance'}
+                    </span>
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-1">
@@ -2268,6 +2651,35 @@ export function FaulAppConsole({
                   </button>
                   <button
                     type="button"
+                    onClick={() =>
+                      openLookIntoBaul({
+                        query: jumperSearchInput.trim() || activeModule.name,
+                        provider: jumperSearchInput.trim().startsWith('http')
+                          ? 'ALL'
+                          : selectedRouter.provider,
+                        scope: jumperSearchInput.trim().startsWith('http')
+                          ? 'all'
+                          : 'current_router',
+                        sourceContextLabel: `Search Jumper (${routerTitle})`,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/45 hover:bg-emerald-500/30 text-[11px] font-semibold text-emerald-200 cursor-pointer whitespace-nowrap shrink-0"
+                    title="Search matching baul.app router & module endpoints using baul.app tips"
+                  >
+                    <Globe className="w-3.5 h-3.5 text-emerald-300" />
+                    <span>Look into baul.app</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowParamsMethodsModal(true)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-violet-500/20 border border-violet-500/45 hover:bg-violet-500/30 text-[11px] font-semibold text-violet-200 cursor-pointer whitespace-nowrap shrink-0"
+                    title="Generate missing IDs via Params & Methods and cross-check with baul.app"
+                  >
+                    <Wand2 className="w-3.5 h-3.5 text-violet-300" />
+                    <span>Params &amp; Methods</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => recordHistoryEntry(liveProbeResult?.httpStatus)}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700 hover:border-slate-500 text-[11px] font-medium text-slate-200 cursor-pointer"
                   >
@@ -2301,6 +2713,182 @@ export function FaulAppConsole({
                   className="w-full pl-11 pr-4 py-3 rounded-xl bg-[#071124] border border-violet-500/30 text-sm font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
                 />
               </div>
+
+              {/* Interactive Dedicated Console when Params & Methods Generator sub-module is active */}
+              {isParamsMethodsModuleActive && inlineGeneratorResult && (
+                <div className="rounded-xl bg-[#091225] border border-violet-500/40 p-4 space-y-3.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="font-semibold text-violet-200 flex items-center gap-2">
+                        <Sparkles className="w-4 h-4 text-violet-300 shrink-0" />
+                        <span>Params &amp; Methods Generator Console — {routerTitle}</span>
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 font-mono text-[10px] text-emerald-300">
+                          {inlineBaulCrossStatus.loading
+                            ? 'Checking baul.app...'
+                            : inlineAutoBaul
+                            ? 'Auto baul.app: ON'
+                            : 'Auto baul.app: OFF'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-300">
+                        Toggle router methods to inject and cross-check <code className="text-sky-300">survey_id</code>, <code className="text-sky-300">RISN</code>, <code className="text-sky-300">transaction_id</code>, <code className="text-sky-300">token</code>, <code className="text-sky-300">K2</code>, and <code className="text-sky-300">supplier_code</code> against baul.app tips.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={inlineAutoBaul}
+                        onClick={() => setInlineAutoBaul((p) => !p)}
+                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                          inlineAutoBaul
+                            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                            : 'bg-slate-900 border-slate-700 text-slate-400'
+                        }`}
+                      >
+                        Auto Check: {inlineAutoBaul ? 'ON' : 'OFF'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleInlineSynthesizeMissing}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-500/45 hover:bg-amber-500/30 text-amber-200 font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        <Wand2 className="w-3.5 h-3.5" />
+                        <span>Synthesize Missing IDs</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setParamsMethodsSeedQuery(null);
+                          setShowParamsMethodsModal(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Full Generator &amp; baul.app View</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Method Toggles Row */}
+                  <div className="space-y-1.5">
+                    <div className="font-mono text-[10px] uppercase tracking-wider text-emerald-300 font-bold">
+                      Method Toggles (Gateway · HASH · POSTBACK · PureScore Status Codes · MD5 Hash Verification)
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                      {CORE_METHOD_TOGGLES.map((mt) => {
+                        const enabled = inlineEnabledMethods.includes(mt.name);
+                        return (
+                          <button
+                            key={mt.id}
+                            type="button"
+                            role="switch"
+                            aria-checked={enabled}
+                            onClick={() => handleToggleInlineMethod(mt.name)}
+                            title={mt.description}
+                            className={`px-2.5 py-2 rounded-lg border flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                              enabled
+                                ? 'bg-emerald-500/20 border-emerald-400/60 text-white'
+                                : 'bg-[#060a15] border-slate-800 text-slate-300 hover:border-slate-600'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-[11px] font-semibold truncate">{mt.shortLabel}</div>
+                              <div className="font-mono text-[9px] text-slate-400 truncate">
+                                {mt.badge}
+                              </div>
+                            </div>
+                            <span
+                              className={`w-7 h-4 rounded-full p-0.5 transition-colors flex items-center shrink-0 ${
+                                enabled ? 'bg-emerald-500 justify-end' : 'bg-slate-700 justify-start'
+                              }`}
+                            >
+                              <span className="w-3 h-3 rounded-full bg-white shadow" />
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      <span className="font-mono text-[10px] text-slate-400">Extra Methods:</span>
+                      {['Final summation', 'Transaction ID Mapping', 'RST Return Status', 'Browser Fingerprinting'].map(
+                        (extraMethod) => {
+                          const on = inlineEnabledMethods.includes(extraMethod);
+                          return (
+                            <button
+                              key={extraMethod}
+                              type="button"
+                              role="switch"
+                              aria-checked={on}
+                              onClick={() => handleToggleInlineMethod(extraMethod)}
+                              className={`px-2 py-0.5 rounded border font-mono text-[10px] cursor-pointer ${
+                                on
+                                  ? 'bg-violet-500/25 border-violet-400 text-violet-100'
+                                  : 'bg-[#060a15] border-slate-800 text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              {extraMethod}
+                            </button>
+                          );
+                        }
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Automated baul.app Cross-Check Status Bar */}
+                  <div className="rounded-lg bg-[#06111c] border border-emerald-500/25 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-emerald-300">
+                        <Globe className="w-3.5 h-3.5 shrink-0" />
+                        <span className="font-semibold">
+                          Automated baul.app Directory Check ({inlineGeneratorResult.baulDirectoryMatches.length} matches)
+                        </span>
+                        {inlineBaulCrossStatus.checkedAt && (
+                          <span className="text-[10px] text-slate-400">
+                            · Synced {new Date(inlineBaulCrossStatus.checkedAt).toLocaleTimeString()}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {inlineGeneratorResult.directoryCoverage.slice(0, 8).map((cov) => {
+                          const tipMatch = inlineBaulCrossStatus.tipMatchedParams.some(
+                            (p) => p.toLowerCase() === cov.key.toLowerCase()
+                          );
+                          const ok = cov.verifiedInJumper || tipMatch || cov.matchedInRouterInputs;
+                          return (
+                            <span
+                              key={cov.key}
+                              className={`px-2 py-0.5 rounded border font-mono text-[10px] ${
+                                ok
+                                  ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-200'
+                                  : 'bg-amber-500/15 border-amber-500/35 text-amber-200'
+                              }`}
+                              title={`${cov.key}=${cov.value}`}
+                            >
+                              {cov.key}: {cov.value.length > 14 ? `${cov.value.slice(0, 12)}…` : cov.value} {ok ? '✓' : ''}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openLookIntoBaul({
+                          query: inlineGeneratorResult.reconstructedInputUrl,
+                          provider: selectedRouter.provider,
+                          scope: 'all',
+                          sourceContextLabel: `Params & Methods (${routerTitle})`,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/25 border border-emerald-500/45 hover:bg-emerald-600/35 text-emerald-200 text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Search className="w-3 h-3" />
+                      <span>Browse baul.app Tips</span>
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Rust / Emerald Validation Banner */}
               <div
@@ -2472,15 +3060,31 @@ export function FaulAppConsole({
                       <Activity className="w-3.5 h-3.5 text-sky-400" />
                       Live HTTP Inspection
                     </span>
-                    <span
-                      className={`px-2 py-0.5 rounded font-mono text-[11px] ${
-                        liveProbeResult.httpStatus >= 200 && liveProbeResult.httpStatus < 400
-                          ? 'bg-emerald-500/20 text-emerald-300'
-                          : 'bg-amber-500/20 text-amber-300'
-                      }`}
-                    >
-                      HTTP {liveProbeResult.httpStatus || 'ERR'} · {liveProbeResult.latencyMs}ms
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openLookIntoBaul({
+                            query: liveProbeResult.finalUrl || liveProbeResult.url,
+                            scope: 'all',
+                            sourceContextLabel: 'Live HTTP Finding',
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/25 text-emerald-200 text-[11px] font-medium cursor-pointer"
+                      >
+                        <Globe className="w-3 h-3" />
+                        <span>Look into baul.app</span>
+                      </button>
+                      <span
+                        className={`px-2 py-0.5 rounded font-mono text-[11px] ${
+                          liveProbeResult.httpStatus >= 200 && liveProbeResult.httpStatus < 400
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-amber-500/20 text-amber-300'
+                        }`}
+                      >
+                        HTTP {liveProbeResult.httpStatus || 'ERR'} · {liveProbeResult.latencyMs}ms
+                      </span>
+                    </div>
                   </div>
                   {liveProbeResult.error && (
                     <p className="text-amber-300 font-mono text-[11px]">{liveProbeResult.error}</p>
@@ -2501,13 +3105,28 @@ export function FaulAppConsole({
                           className="flex items-center justify-between gap-2 bg-slate-900/80 px-2.5 py-1.5 rounded font-mono text-[11px] text-sky-300"
                         >
                           <span className="truncate">{u}</span>
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(`disc_${idx}`, u)}
-                            className="text-slate-300 hover:text-white shrink-0 cursor-pointer"
-                          >
-                            Copy
-                          </button>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openLookIntoBaul({
+                                  query: u,
+                                  scope: 'all',
+                                  sourceContextLabel: 'Discovered Exit URL',
+                                })
+                              }
+                              className="text-emerald-300 hover:text-emerald-200 cursor-pointer"
+                            >
+                              Look into baul.app
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(`disc_${idx}`, u)}
+                              className="text-slate-300 hover:text-white shrink-0 cursor-pointer"
+                            >
+                              Copy
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -2526,6 +3145,21 @@ export function FaulAppConsole({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openLookIntoBaul({
+                          query: exitUrls.complete,
+                          provider: selectedRouter.provider,
+                          scope: 'current_router',
+                          sourceContextLabel: 'Generated Exit Jumpers',
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/25 text-[11px] font-semibold text-emerald-200 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Globe className="w-3 h-3" />
+                      <span>Look into baul.app</span>
+                    </button>
                     <label className="text-[11px] text-slate-400 font-mono">RID Macro:</label>
                     <select
                       value={selectedMacro}
@@ -2647,6 +3281,38 @@ export function FaulAppConsole({
                     );
                   })}
                 </div>
+
+                {isParamsMethodsModuleActive && inlineGeneratorResult && (
+                  <div className="rounded-xl border border-violet-500/30 bg-[#080f22] p-3.5 space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-violet-200">
+                        S2S POSTBACK &amp; Final Summation ({inlineEnabledMethods.join(' · ') || 'Default'})
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleCopy('inline_postback', inlineGeneratorResult.exitUrls.postbackUrl)}
+                          className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 hover:border-slate-500 text-[11px] text-slate-200 cursor-pointer"
+                        >
+                          {copiedOutcome === 'inline_postback' ? 'Copied URL' : 'Copy POSTBACK URL'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy('inline_summation', inlineGeneratorResult.postbackPayloadJson)}
+                          className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 hover:border-slate-500 text-[11px] text-amber-200 cursor-pointer"
+                        >
+                          {copiedOutcome === 'inline_summation' ? 'Copied JSON' : 'Copy Summation JSON'}
+                        </button>
+                      </div>
+                    </div>
+                    <div className="p-2 rounded bg-[#050914] border border-slate-800 font-mono text-[11px] text-violet-200 break-all">
+                      {inlineGeneratorResult.exitUrls.postbackUrl}
+                    </div>
+                    <div className="font-mono text-[10px] text-slate-400 break-all">
+                      Summation: {inlineGeneratorResult.finalSummationString}
+                    </div>
+                  </div>
+                )}
               </div>
             </section>
           </div>
@@ -2828,6 +3494,30 @@ export function FaulAppConsole({
                           </button>
                         </>
                       )}
+                      <div className="relative flex-1 min-w-[180px]">
+                        <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="search"
+                          value={historyFilterQuery}
+                          onChange={(e) => setHistoryFilterQuery(e.target.value)}
+                          placeholder="Filter history..."
+                          className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[#070d1c] border border-slate-800 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-emerald-400"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openLookIntoBaul({
+                            query: historyFilterQuery,
+                            scope: 'all',
+                            sourceContextLabel: 'Jumper History Findings',
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/30 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Globe className="w-3.5 h-3.5" />
+                        <span>Look into baul.app</span>
+                      </button>
                       <button
                         type="button"
                         disabled={jumperHistory.length === 0}
@@ -2858,7 +3548,15 @@ export function FaulAppConsole({
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      {jumperHistory.map((h) => {
+                      {jumperHistory
+                        .filter((h) => {
+                          const q = historyFilterQuery.trim().toLowerCase();
+                          if (!q) return true;
+                          return `${h.routerTitle} ${h.moduleName} ${h.primaryToken} ${h.rawInput} ${h.completeUrl}`
+                            .toLowerCase()
+                            .includes(q);
+                        })
+                        .map((h) => {
                         const checked = selectedHistoryIds.includes(h.id);
                         return (
                           <div
@@ -2902,7 +3600,7 @@ export function FaulAppConsole({
                             <div className="font-mono text-[11px] text-sky-300 break-all">
                               {h.completeUrl}
                             </div>
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <button
                                 type="button"
                                 onClick={() => {
@@ -2918,6 +3616,21 @@ export function FaulAppConsole({
                                 className="px-2.5 py-1 rounded bg-violet-600/25 border border-violet-500/40 text-violet-200 hover:bg-violet-600/35 cursor-pointer"
                               >
                                 Reload into Jumper
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveModal(null);
+                                  openLookIntoBaul({
+                                    query: h.rawInput || h.completeUrl,
+                                    scope: 'all',
+                                    sourceContextLabel: `History · ${h.routerTitle}`,
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
+                              >
+                                <Globe className="w-3 h-3" />
+                                <span>Look into baul.app</span>
                               </button>
                               <button
                                 type="button"
@@ -3394,6 +4107,71 @@ export function FaulAppConsole({
           </div>
         </div>
       )}
+
+      {/* LOOK INTO BAUL.APP TIP-GUIDED SEARCH & FINDINGS MODAL */}
+      <LookIntoBaulModal
+        isOpen={lookIntoBaulState.open}
+        onClose={() => setLookIntoBaulState((prev) => ({ ...prev, open: false }))}
+        routers={visibleRouters}
+        userDataSources={userDataSources}
+        moduleStatusOverrides={moduleStatusOverrides}
+        currentRouter={selectedRouter}
+        pinnedRouterIds={pinnedRouterIds}
+        isAdmin={isAdmin}
+        initialQuery={lookIntoBaulState.initialQuery}
+        initialProvider={lookIntoBaulState.initialProvider}
+        initialStatus={lookIntoBaulState.initialStatus}
+        initialScope={lookIntoBaulState.initialScope}
+        initialMode={lookIntoBaulState.initialMode}
+        sourceContextLabel={lookIntoBaulState.sourceContextLabel}
+        onApplyFinding={handleApplyBaulFinding}
+        onOpenParamsMethods={({ router, module, query }) => {
+          if (router) setSelectedRouter(router);
+          if (module) setSelectedModuleId(module.id);
+          setParamsMethodsSeedQuery(query);
+          setShowParamsMethodsModal(true);
+        }}
+        onCopyUrl={(url) => onCopyLink(url)}
+      />
+
+      {/* PARAMS & METHODS GENERATOR + BAUL.APP DIRECTORY CROSS-CHECK */}
+      <ParamsMethodsGeneratorModal
+        isOpen={showParamsMethodsModal}
+        onClose={() => {
+          setShowParamsMethodsModal(false);
+          setParamsMethodsSeedQuery(null);
+        }}
+        routers={visibleRouters}
+        userDataSources={userDataSources}
+        currentRouter={selectedRouter}
+        currentModule={activeModule}
+        initialInboundInput={paramsMethodsSeedQuery !== null ? paramsMethodsSeedQuery : jumperSearchInput}
+        isAdmin={isAdmin}
+        onOpenBaulDirectory={({ query, provider, sourceContextLabel }) =>
+          openLookIntoBaul({
+            query,
+            provider,
+            scope: 'all',
+            sourceContextLabel,
+          })
+        }
+        onApplyToSearchJumper={({ router, module, searchInput, manualValues: nextManual, notice }) => {
+          setSelectedRouter(router);
+          setSelectedModuleId(module.id);
+          setViewMode('workspace');
+          setRecentRouterId(router.id);
+          setJumperSearchInput(searchInput);
+          setManualFieldValues(nextManual);
+          const fieldKeysLower = new Set(module.fields.map((f) => f.key.toLowerCase()));
+          const extraEntries = Object.entries(nextManual)
+            .filter(([k, v]) => v && !fieldKeysLower.has(k.toLowerCase()))
+            .map(([key, value]) => ({ key, value }));
+          setCustomExtraParams(extraEntries);
+          setSavedNotice(notice);
+          setTimeout(() => setSavedNotice(null), 4000);
+        }}
+        onCopyUrl={(url) => onCopyLink(url)}
+      />
 
       {/* PRE-SEEDED CONTEXT AI ASSISTANT DRAWER */}
       {showAssistantDrawer && (

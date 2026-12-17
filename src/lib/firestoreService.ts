@@ -24,6 +24,9 @@ import {
   type AuthorizedDomainStatus,
   type DataSourceDoc,
   type DataSourceStatus,
+  type HostingConnectionDoc,
+  type HostingConnectionStatus,
+  type HostingProviderId,
   type ProviderType,
   type ResponsePriority,
   type RouterKeyDoc,
@@ -2039,3 +2042,166 @@ export async function deleteAuthorizedDomain(domainOrId: string): Promise<void> 
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+function makeHostingConnectionId(provider: HostingProviderId, projectOrAppId: string): string {
+  const base = `${provider}_${(projectOrAppId || 'default').toLowerCase()}`
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_|_$/g, '')
+    .slice(0, 80);
+  return `host_${base}`.slice(0, SCHEMA_LIMITS.ID_MAX) || makeSafeId('host');
+}
+
+function normalizeHttpUrlForDoc(raw?: string): string {
+  const trimmed = clampStr(raw || '', 500);
+  if (!trimmed) return '';
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const u = new URL(candidate);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    return u.toString().slice(0, 500);
+  } catch {
+    return '';
+  }
+}
+
+export async function listHostingConnections(
+  uid: string,
+  isSharedAdmin: boolean = false
+): Promise<HostingConnectionDoc[]> {
+  const path = 'hostingConnections';
+  try {
+    const q = isSharedAdmin
+      ? query(collection(db, 'hostingConnections'), limit(60))
+      : query(collection(db, 'hostingConnections'), where('ownerId', '==', uid), limit(60));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as HostingConnectionDoc)
+      .sort((a, b) => toMillis(b.updatedAt) - toMillis(a.updatedAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export function subscribeHostingConnections(
+  uid: string,
+  isSharedAdmin: boolean,
+  onChange: (connections: HostingConnectionDoc[]) => void
+): () => void {
+  const path = 'hostingConnections';
+  const q = isSharedAdmin
+    ? query(collection(db, 'hostingConnections'), limit(60))
+    : query(collection(db, 'hostingConnections'), where('ownerId', '==', uid), limit(60));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as HostingConnectionDoc)
+        .sort((a, b) => toMillis(b.updatedAt) - toMillis(a.updatedAt));
+      onChange(list);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export async function saveHostingConnection(
+  uid: string,
+  input: {
+    id?: string;
+    ownerId?: string;
+    provider: HostingProviderId;
+    label: string;
+    projectOrAppId?: string;
+    accountOrRegion?: string;
+    siteUrl?: string;
+    status: HostingConnectionStatus;
+    hasDeployHook?: boolean;
+    lastCheckedAt?: string;
+    lastDeployAt?: string;
+    lastDeployMessage?: string;
+    addedBy?: string;
+  }
+): Promise<HostingConnectionDoc> {
+  const connectionId = input.id
+    ? input.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, SCHEMA_LIMITS.ID_MAX)
+    : makeHostingConnectionId(input.provider, input.projectOrAppId || input.label);
+  const path = `hostingConnections/${connectionId}`;
+
+  const cleanLabel = clampStr(input.label, 120) || input.provider.toUpperCase();
+  const cleanProject = clampStr(input.projectOrAppId || '', 160);
+  const cleanAccount = clampStr(input.accountOrRegion || '', 160);
+  const cleanSiteUrl = normalizeHttpUrlForDoc(input.siteUrl);
+  const cleanChecked = clampStr(input.lastCheckedAt || '', 64);
+  const cleanDeployAt = clampStr(input.lastDeployAt || '', 64);
+  const cleanDeployMsg = clampStr(input.lastDeployMessage || '', 300);
+  const cleanAddedBy = clampStr(input.addedBy || PRIMARY_ADMIN_EMAIL, 200);
+
+  try {
+    const ref = doc(db, 'hostingConnections', connectionId);
+    const snap = await getDoc(ref);
+
+    if (snap.exists()) {
+      const existingData = snap.data() as HostingConnectionDoc;
+      await updateDoc(ref, {
+        provider: input.provider,
+        label: cleanLabel,
+        projectOrAppId: cleanProject,
+        accountOrRegion: cleanAccount,
+        siteUrl: cleanSiteUrl,
+        status: input.status,
+        hasDeployHook: Boolean(input.hasDeployHook),
+        lastCheckedAt: cleanChecked || existingData.lastCheckedAt || '',
+        lastDeployAt: cleanDeployAt || existingData.lastDeployAt || '',
+        lastDeployMessage: cleanDeployMsg || existingData.lastDeployMessage || '',
+        addedBy: cleanAddedBy,
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        ...existingData,
+        provider: input.provider,
+        label: cleanLabel,
+        projectOrAppId: cleanProject,
+        accountOrRegion: cleanAccount,
+        siteUrl: cleanSiteUrl,
+        status: input.status,
+        hasDeployHook: Boolean(input.hasDeployHook),
+        lastCheckedAt: cleanChecked || existingData.lastCheckedAt || '',
+        lastDeployAt: cleanDeployAt || existingData.lastDeployAt || '',
+        lastDeployMessage: cleanDeployMsg || existingData.lastDeployMessage || '',
+        addedBy: cleanAddedBy,
+      };
+    }
+
+    const createDoc: HostingConnectionDoc = {
+      id: connectionId,
+      ownerId: clampStr(input.ownerId || uid, SCHEMA_LIMITS.ID_MAX),
+      provider: input.provider,
+      label: cleanLabel,
+      projectOrAppId: cleanProject,
+      accountOrRegion: cleanAccount,
+      siteUrl: cleanSiteUrl,
+      status: input.status,
+      hasDeployHook: Boolean(input.hasDeployHook),
+      lastCheckedAt: cleanChecked,
+      lastDeployAt: cleanDeployAt,
+      lastDeployMessage: cleanDeployMsg,
+      addedBy: cleanAddedBy,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(ref, createDoc);
+    return createDoc;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteHostingConnection(connectionId: string): Promise<void> {
+  const cleanId = connectionId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const path = `hostingConnections/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'hostingConnections', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+

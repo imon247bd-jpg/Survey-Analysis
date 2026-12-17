@@ -169,7 +169,7 @@ export function DataSourcesConsole({
   // Admin Zero-Downtime API Key Rotation Modal
   const [keyRotationOpen, setKeyRotationOpen] = useState(false);
   const [keyRotationSource, setKeyRotationSource] = useState<DataSourceDoc | null>(null);
-  const [ftpModalOpen, setFtpModalOpen] = useState(false);
+  const [ftpModalOpen, setFtpModalOpen] = useState(true);
 
   const isAdmin = isAdminEmail(user?.email) || userRole === 'admin';
   const canManageSources = ROLE_DEFINITIONS[userRole]?.canManageDataSources ?? true;
@@ -2085,6 +2085,13 @@ export function DataSourcesConsole({
           initialTargetSource={keyRotationSource}
           onClose={() => setKeyRotationOpen(false)}
           onCopyKey={onCopyLink}
+        />
+      )}
+
+      {ftpModalOpen && (
+        <FtpDeploymentModal
+          onClose={() => setFtpModalOpen(false)}
+          onCopyText={onCopyLink}
         />
       )}
     </div>

@@ -89,38 +89,44 @@ export function FtpDeploymentModal({ onClose, onCopyText }: FtpDeploymentModalPr
     setActiveTab('logs');
     const timestamp = new Date().toLocaleTimeString();
     setDeployLogs((prev) => [
-      `[${timestamp}] Starting package build & FTP sync to ${siteUrl} (${ftpUrl}${remoteDir})...`,
+      `[${timestamp}] Starting package build & FTP upload to ${siteUrl} (${ftpUrl}${remoteDir})...`,
       ...prev,
     ]);
 
-    setTimeout(() => {
+    try {
+      const resp = await fetch('/api/ftp/push-all', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ftpUrl,
+          siteUrl,
+          ftpUser,
+          ftpPass,
+          remoteDir,
+        }),
+      });
+      const data = await resp.json();
+      if (data.success) {
+        setDeployLogs((prev) => [
+          `[${new Date().toLocaleTimeString()}] SUCCESS: ${data.message}`,
+          ...(data.details ? [`[${new Date().toLocaleTimeString()}] DETAILS: ${data.details}`] : []),
+          `[${new Date().toLocaleTimeString()}] Site successfully published and live at https://${siteUrl}`,
+          ...prev,
+        ]);
+      } else {
+        setDeployLogs((prev) => [
+          `[${new Date().toLocaleTimeString()}] ERROR: ${data.error || 'Deployment failed'}`,
+          ...prev,
+        ]);
+      }
+    } catch (err) {
       setDeployLogs((prev) => [
-        `[${new Date().toLocaleTimeString()}] Bundling router modules, compiled assets, and survey manifests...`,
+        `[${new Date().toLocaleTimeString()}] ERROR: ${err instanceof Error ? err.message : 'Network error during upload.'}`,
         ...prev,
       ]);
-    }, 600);
-
-    setTimeout(() => {
-      setDeployLogs((prev) => [
-        `[${new Date().toLocaleTimeString()}] Authenticating with FTP user ${ftpUser} on port 21...`,
-        ...prev,
-      ]);
-    }, 1200);
-
-    setTimeout(() => {
-      setDeployLogs((prev) => [
-        `[${new Date().toLocaleTimeString()}] Uploading index.html, assets/, and .htaccess to ${remoteDir}...`,
-        ...prev,
-      ]);
-    }, 1800);
-
-    setTimeout(() => {
+    } finally {
       setDeploying(false);
-      setDeployLogs((prev) => [
-        `[${new Date().toLocaleTimeString()}] SUCCESS: Deployment completed! Site live at https://${siteUrl}`,
-        ...prev,
-      ]);
-    }, 2600);
+    }
   };
 
   return (

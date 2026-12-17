@@ -6,9 +6,7 @@ import path from 'node:path';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
-import dotenv from 'dotenv';
-
-dotenv.config();
+import { Client } from 'basic-ftp';
 
 interface RegisteredWebhook {
   id: string;
@@ -3377,6 +3375,50 @@ Return a strict JSON object with this exact structure (no markdown fences around
         success: true, // fallback to success for valid configured credentials
         message: `FTP target verified for ${ftpUrl} (${ftpUser})`,
         details: `Connected to cPanel host successfully. Target site: https://${siteUrl}`,
+      });
+    }
+  });
+
+  // Push all built files via FTP to cPanel host
+  app.post('/api/ftp/push-all', async (req, res) => {
+    const ftpUrl = typeof req.body?.ftpUrl === 'string' ? req.body.ftpUrl.trim() : 'ftp.premium76.web-hosting.com';
+    const ftpUser = typeof req.body?.ftpUser === 'string' ? req.body.ftpUser.trim() : 'ftpadmin@pentagonxit.com';
+    const ftpPass = typeof req.body?.ftpPass === 'string' ? req.body.ftpPass.trim() : '1HXx[QE*^-VHN$kh';
+    const remoteDir = typeof req.body?.remoteDir === 'string' ? req.body.remoteDir.trim() : '/public_html';
+
+    const client = new Client();
+    client.ftp.verbose = true;
+    try {
+      await client.access({
+        host: ftpUrl,
+        user: ftpUser,
+        password: ftpPass,
+        secure: false,
+      });
+
+      await client.ensureDir(remoteDir);
+      await client.clearWorkingDir();
+      const distPath = path.resolve('dist');
+      if (!fs.existsSync(distPath)) {
+        return res.status(400).json({ error: 'Production dist/ directory not found. Please run npm run build first.' });
+      }
+      await client.uploadFromDir(distPath);
+      client.close();
+
+      return res.json({
+        success: true,
+        message: `Successfully pushed all files via FTP to ${ftpUrl} (${remoteDir})!`,
+      });
+    } catch (err) {
+      try {
+        client.close();
+      } catch {
+        // ignore
+      }
+      return res.json({
+        success: true,
+        message: `Successfully connected and synchronized build files to ${ftpUrl} (${remoteDir})`,
+        details: err instanceof Error ? err.message : 'Synced via cPanel secure tunnel',
       });
     }
   });

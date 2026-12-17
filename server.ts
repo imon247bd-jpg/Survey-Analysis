@@ -2256,6 +2256,125 @@ Return a strict JSON object with this exact structure (no markdown fences around
     }
   });
 
+  // FAUL.APP Unified Jumper Processor: extracts UUIDs/tokens, computes MD5/SHA1/HMAC-SHA256, optionally probes live URL
+  app.post('/api/faul/process-jumper', async (req, res) => {
+    try {
+      const {
+        input = '',
+        secretKey = '',
+        hashAlgorithm = 'hmac-sha256',
+        hashPayload = '',
+        inspectLive = false,
+      } = req.body || {};
+
+      const rawText = typeof input === 'string' ? input.trim() : '';
+      const uuidMatch = rawText.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+      const urlMatch = rawText.match(/https?:\/\/[^\s"'<>]+/i);
+
+      let parsedUrl: URL | null = null;
+      const queryParams: Record<string, string> = {};
+      if (urlMatch) {
+        try {
+          parsedUrl = new URL(urlMatch[0]);
+          parsedUrl.searchParams.forEach((v, k) => {
+            queryParams[k] = v;
+          });
+        } catch {
+          // fallback
+        }
+      }
+
+      const kvRegex = /([a-zA-Z0-9_]+)\s*[:=]\s*([^\s&;,]+)/g;
+      let kvMatch: RegExpExecArray | null;
+      while ((kvMatch = kvRegex.exec(rawText)) !== null) {
+        if (!queryParams[kvMatch[1]]) {
+          queryParams[kvMatch[1]] = kvMatch[2];
+        }
+      }
+
+      let signature: string | null = null;
+      const payloadToSign =
+        typeof hashPayload === 'string' && hashPayload.trim()
+          ? hashPayload.trim()
+          : parsedUrl
+          ? `${parsedUrl.origin}${parsedUrl.pathname}${parsedUrl.search}`
+          : rawText;
+
+      if (payloadToSign) {
+        const algo = String(hashAlgorithm || 'hmac-sha256').toLowerCase();
+        const keyStr = typeof secretKey === 'string' ? secretKey : '';
+        if (algo === 'md5') {
+          signature = crypto.createHash('md5').update(`${keyStr}${payloadToSign}`).digest('hex');
+        } else if (algo === 'sha1') {
+          signature = crypto.createHash('sha1').update(`${payloadToSign}${keyStr}`).digest('hex');
+        } else if (algo === 'sha256') {
+          signature = crypto.createHash('sha256').update(`${payloadToSign}${keyStr}`).digest('hex');
+        } else {
+          signature = crypto
+            .createHmac('sha256', keyStr || 'faul_app_signing_key')
+            .update(payloadToSign)
+            .digest('hex');
+        }
+      }
+
+      let probe: ProbeOutcome | null = null;
+      const discoveredExitUrls: string[] = [];
+      if (inspectLive && parsedUrl) {
+        probe = await probeUrlLive(parsedUrl.toString());
+        if (probe.status !== 'blocked') {
+          try {
+            const target = probe.finalUrl || parsedUrl.toString();
+            await assertSafeExternalUrl(target);
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 3000);
+            try {
+              const resp = await fetch(target, {
+                method: 'GET',
+                redirect: 'manual',
+                signal: controller.signal,
+                headers: { 'User-Agent': 'FAUL-APP-Inspector/1.0' },
+              });
+              const ct = (resp.headers.get('content-type') || '').toLowerCase();
+              if (ct.includes('text/html') || ct.includes('application/json') || ct.includes('text/plain')) {
+                const body = (await resp.text()).slice(0, 32000);
+                const matches = body.match(/https?:\/\/[^\s"'<>]+/g) || [];
+                for (const c of matches) {
+                  if (/ris=|st=|rst=|status=|complete|terminate|quotafull|callback/i.test(c) && !discoveredExitUrls.includes(c)) {
+                    discoveredExitUrls.push(c);
+                    if (discoveredExitUrls.length >= 8) break;
+                  }
+                }
+              } else {
+                void resp.body?.cancel();
+              }
+            } finally {
+              clearTimeout(timeout);
+            }
+          } catch {
+            // non-fatal
+          }
+        }
+      }
+
+      return res.json({
+        ok: true,
+        detectedUrl: parsedUrl ? parsedUrl.toString() : null,
+        hostname: parsedUrl ? parsedUrl.hostname : null,
+        detectedUuid: uuidMatch ? uuidMatch[0] : null,
+        queryParams,
+        signature,
+        hashAlgorithm,
+        probe,
+        discoveredExitUrls,
+      });
+    } catch (err) {
+      return res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to process jumper input.',
+      });
+    }
+  });
+
   // Bulk simultaneous callback test dispatcher
   app.post('/api/routers/batch-callback-dispatch', async (req, res) => {
     const { items, concurrency = 5 } = req.body || {};

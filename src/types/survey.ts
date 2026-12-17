@@ -16,7 +16,7 @@ export type CompletionOutcome = 'complete' | 'terminate' | 'quotafull';
 
 export type ResponsePriority = 'low' | 'medium' | 'high' | 'urgent';
 
-export type WorkspaceTab = 'surveys' | 'builder' | 'sources' | 'analytics' | 'jumpers' | 'jumper_studio' | 'ai_chat';
+export type WorkspaceTab = 'faul_app' | 'surveys' | 'builder' | 'sources' | 'analytics' | 'jumpers' | 'jumper_studio' | 'ai_chat';
 
 export const SCHEMA_LIMITS = {
   TITLE_MAX: 160,

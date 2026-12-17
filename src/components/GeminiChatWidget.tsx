@@ -55,7 +55,7 @@ const MODEL_OPTIONS = [
 ];
 
 const ROLE_PRESETS = [
-  { label: 'Baul.app Router Specialist', prompt: 'You are an expert Baul.app router and survey module specialist. Help configure parameters, troubleshoot upstream endpoints, and trace survey token propagation.' },
+  { label: 'FAUL.APP Router Specialist', prompt: 'You are an expert FAUL.APP router and survey module specialist. Help configure parameters, troubleshoot upstream endpoints, and trace survey token propagation.' },
   { label: 'Survey Design Expert', prompt: 'You are a professional survey research psychologist and survey builder expert. Help draft engaging questions, rating scales, and logic.' },
   { label: 'Webhook & Quota Architect', prompt: 'You are a backend webhook architecture engineer. Help configure sliding window rate limits, burst caps, and payload delivery inspection.' },
   { label: 'Data Analyst & Insights', prompt: 'You are a quantitative research data analyst. Help analyze survey responses, sentiment distribution, and completion rates.' },
@@ -66,7 +66,7 @@ export function GeminiChatWidget({ onClose }: { onClose?: () => void }) {
     {
       id: 'msg_welcome',
       role: 'assistant',
-      text: 'Hello! I am your AI assistant powered by Gemini. I can help you design surveys, configure Baul.app router modules across our 36+ connected providers, analyze telemetry, and troubleshoot webhook quotas. What would you like to explore today?',
+      text: 'Hello! I am your AI assistant. I can help you design surveys, configure FAUL.APP router modules across our 33+ connected providers, analyze telemetry, and troubleshoot webhook quotas. What would you like to explore today?',
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     },
   ]);

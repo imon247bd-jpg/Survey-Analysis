@@ -49,9 +49,10 @@ import { PublicSurveyRunner } from './components/PublicSurveyRunner';
 import { WebhookConfigModal } from './components/WebhookConfigModal';
 import { TeamRolesModal } from './components/TeamRolesModal';
 import { JumperHubConsole, type JumperHubTab } from './components/JumperHubConsole';
-import { JumperStudioDashboard } from './components/JumperStudioDashboard';
+import { JumperStudioDashboard, type JumperStudioMode } from './components/JumperStudioDashboard';
 import { GlobalSearchBar } from './components/GlobalSearchBar';
 import { GeminiChatWidget } from './components/GeminiChatWidget';
+import { FaulAppConsole } from './components/FaulAppConsole';
 
 function AppWorkspace() {
   const [authReady, setAuthReady] = useState(false);
@@ -59,7 +60,7 @@ function AppWorkspace() {
   const [userRole, setUserRole] = useState<UserRole>('regular_user');
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('surveys');
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('faul_app');
   const [surveys, setSurveys] = useState<SurveyDoc[]>([]);
   const [dataSources, setDataSources] = useState<DataSourceDoc[]>([]);
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
@@ -73,6 +74,8 @@ function AppWorkspace() {
   const [editingSurvey, setEditingSurvey] = useState<SurveyDoc | null>(null);
   const [analyticsSurveyId, setAnalyticsSurveyId] = useState<string>('');
   const [jumperInitialTab, setJumperInitialTab] = useState<JumperHubTab>('all');
+  const [studioInitialMode, setStudioInitialMode] = useState<JumperStudioMode>('builder');
+  const [studioInitialRouterId, setStudioInitialRouterId] = useState<string | undefined>(undefined);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -168,7 +171,7 @@ function AppWorkspace() {
 
   const handleSignOut = async () => {
     await signOut(auth);
-    setActiveTab('surveys');
+    setActiveTab('faul_app');
     setEditingSurvey(null);
   };
 
@@ -217,6 +220,90 @@ function AppWorkspace() {
     userRole === 'admin' || (user.email || '').toLowerCase() === PRIMARY_ADMIN_EMAIL;
   const roleCapabilities = ROLE_DEFINITIONS[userRole] || ROLE_DEFINITIONS.regular_user;
 
+  const sharedModalsAndToast = (
+    <>
+      {showWebhooksModal && (
+        <WebhookConfigModal
+          ownerId={user.uid}
+          webhooks={webhooks}
+          canEdit={roleCapabilities.canManageWebhooks}
+          onSave={async (payload) => {
+            await saveWebhook(user.uid, payload);
+            await refreshWorkspace(user.uid);
+            showToast('Webhook endpoint saved.');
+          }}
+          onDelete={async (id) => {
+            await deleteWebhook(id);
+            await refreshWorkspace(user.uid);
+            showToast('Webhook endpoint removed.');
+          }}
+          onClose={() => setShowWebhooksModal(false)}
+        />
+      )}
+
+      {showTeamRolesModal && (
+        <TeamRolesModal
+          currentUser={user}
+          currentRole={userRole}
+          onClose={() => setShowTeamRolesModal(false)}
+          onRoleUpdated={async () => {
+            const profile = await ensureUserProfile(user);
+            setUserRole(profile.role);
+            await refreshWorkspace(user.uid);
+            showToast('Workspace permissions updated.');
+          }}
+        />
+      )}
+
+      {toastMessage && (
+        <div
+          role="status"
+          className="fixed bottom-5 right-5 z-50 bg-slate-900 border border-slate-700 text-white text-sm px-4 py-3 rounded-lg shadow-lg flex items-center gap-3 max-w-sm"
+        >
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span className="flex-1">{toastMessage}</span>
+          <button
+            type="button"
+            onClick={() => setToastMessage(null)}
+            className="text-slate-400 hover:text-white cursor-pointer"
+            aria-label="Dismiss notification"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+    </>
+  );
+
+  if (activeTab === 'faul_app') {
+    return (
+      <>
+        <FaulAppConsole
+          user={user}
+          userRole={userRole}
+          isAdmin={isAdmin}
+          userDataSources={dataSources}
+          onSwitchWorkspaceTab={(tab, jumperSubTab) => {
+            if (tab === 'jumpers' && jumperSubTab) {
+              setJumperInitialTab(jumperSubTab);
+            }
+            setActiveTab(tab);
+          }}
+          onSaveDataSource={async (payload) => {
+            await saveDataSource(user.uid, payload);
+            await refreshWorkspace(user.uid);
+            showToast(`Saved "${payload.name}" to Data Sources.`);
+          }}
+          onCopyLink={handleCopyLink}
+          onOpenWebhooks={() => setShowWebhooksModal(true)}
+          onOpenTeamRoles={() => setShowTeamRolesModal(true)}
+          onSignOut={handleSignOut}
+        />
+        {sharedModalsAndToast}
+      </>
+    );
+  }
+
   const breadcrumb =
     activeTab === 'surveys'
       ? 'Workspace / Surveys'
@@ -228,10 +315,10 @@ function AppWorkspace() {
       ? 'Workspace / Interactive Jumper Studio'
       : activeTab === 'jumpers'
       ? isAdmin
-        ? 'Workspace / Baul.app Jumper & Router Hub'
+        ? 'Workspace / FAUL.APP Jumper & Router Hub'
         : 'Workspace / Router Hub & E2E Studio'
       : activeTab === 'ai_chat'
-      ? 'Workspace / Gemini AI Chat & Baul.app Search'
+      ? 'Workspace / Gemini AI Chat & Search'
       : 'Workspace / Analytics & Export';
 
   return (
@@ -396,6 +483,8 @@ function AppWorkspace() {
           userRole={userRole}
           currentUserId={user.uid}
           userDataSources={dataSources}
+          initialMode={studioInitialMode}
+          initialRouterId={studioInitialRouterId}
           onSaveDataSource={async (payload) => {
             await saveDataSource(user.uid, payload);
             await refreshWorkspace(user.uid);
@@ -417,6 +506,11 @@ function AppWorkspace() {
           userSurveys={surveys}
           userDataSources={dataSources}
           initialTab={jumperInitialTab}
+          onOpenInStudio={(routerId, mode) => {
+            setStudioInitialRouterId(routerId);
+            setStudioInitialMode(mode);
+            setActiveTab('jumper_studio');
+          }}
           onImportToDatabase={async (payload) => {
             await saveDataSource(user.uid, payload);
             await refreshWorkspace(user.uid);
@@ -479,56 +573,7 @@ function AppWorkspace() {
         <GeminiChatWidget />
       )}
 
-      {showWebhooksModal && (
-        <WebhookConfigModal
-          ownerId={user.uid}
-          webhooks={webhooks}
-          canEdit={roleCapabilities.canManageWebhooks}
-          onSave={async (payload) => {
-            await saveWebhook(user.uid, payload);
-            await refreshWorkspace(user.uid);
-            showToast('Webhook endpoint saved.');
-          }}
-          onDelete={async (id) => {
-            await deleteWebhook(id);
-            await refreshWorkspace(user.uid);
-            showToast('Webhook endpoint removed.');
-          }}
-          onClose={() => setShowWebhooksModal(false)}
-        />
-      )}
-
-      {showTeamRolesModal && (
-        <TeamRolesModal
-          currentUser={user}
-          currentRole={userRole}
-          onClose={() => setShowTeamRolesModal(false)}
-          onRoleUpdated={async () => {
-            const profile = await ensureUserProfile(user);
-            setUserRole(profile.role);
-            await refreshWorkspace(user.uid);
-            showToast('Workspace permissions updated.');
-          }}
-        />
-      )}
-
-      {toastMessage && (
-        <div
-          role="status"
-          className="fixed bottom-5 right-5 z-50 bg-slate-900 text-white text-sm px-4 py-3 rounded-lg shadow-lg flex items-center gap-3 max-w-sm"
-        >
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span className="flex-1">{toastMessage}</span>
-          <button
-            type="button"
-            onClick={() => setToastMessage(null)}
-            className="text-slate-400 hover:text-white cursor-pointer"
-            aria-label="Dismiss notification"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
+      {sharedModalsAndToast}
     </WorkspaceLayout>
   );
 }

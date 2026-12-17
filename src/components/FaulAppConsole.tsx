@@ -1,0 +1,2395 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  Activity,
+  AlertTriangle,
+  AppWindow,
+  ArrowLeft,
+  Bell,
+  BookOpen,
+  Box,
+  Carrot,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Compass,
+  Copy,
+  Crown,
+  Database,
+  Download,
+  ExternalLink,
+  Flame,
+  FlaskConical,
+  Gauge,
+  Globe,
+  Grid2x2,
+  Headphones,
+  Home,
+  KeyRound,
+  Layers,
+  LayoutGrid,
+  Leaf,
+  Lock,
+  LogOut,
+  Mail,
+  Megaphone,
+  MessageSquare,
+  Mic,
+  Microscope,
+  Network,
+  Plus,
+  Radio,
+  RefreshCw,
+  Rocket,
+  Search,
+  Send,
+  Settings,
+  Shield,
+  Shuffle,
+  SlidersHorizontal,
+  Sparkles,
+  Sprout,
+  Star,
+  Trash2,
+  TrendingUp,
+  Users,
+  Wand2,
+  Waves,
+  X,
+  Zap,
+} from 'lucide-react';
+import type {
+  DataSourceDoc,
+  DataSourceStatus,
+  ProviderType,
+  UserRole,
+  WorkspaceTab,
+} from '../types/survey';
+import type { BaulRouterItem, RouterCapabilityMode } from '../types/jumper';
+import { BAUL_ROUTER_MODULES } from '../data/baulRoutersData';
+import {
+  getModulesForRouter,
+  smartExtractTokensFromInput,
+  type FaulCryptoAlgorithm,
+  type FaulSubModuleSpec,
+} from '../data/faulModulesData';
+import {
+  applyRespondentMacroToUrl,
+  RESPONDENT_MACRO_PRESETS,
+  triggerCsvDownload,
+} from '../lib/urlRouter';
+
+interface ImportSourcePayload {
+  name: string;
+  providerType: ProviderType;
+  baseUrl: string;
+  trackedParams: string[];
+  defaultParams: Record<string, string>;
+  redirectCompleteUrl: string;
+  redirectTerminateUrl: string;
+  redirectQuotafullUrl: string;
+  callbackUrl: string;
+  status: DataSourceStatus;
+  notes: string;
+}
+
+interface ProbeSummary {
+  url: string;
+  status: string;
+  httpStatus: number;
+  latencyMs: number;
+  finalUrl: string;
+  redirectChain: string[];
+  error?: string;
+}
+
+interface DispatchVerification {
+  loading: boolean;
+  outcome: string;
+  verified?: boolean;
+  httpStatus?: number;
+  latencyMs?: number;
+  snippet?: string;
+  error?: string;
+}
+
+interface ModuleCommentItem {
+  id: string;
+  author: string;
+  routerCode: string;
+  moduleName: string;
+  text: string;
+  createdAt: string;
+}
+
+interface JumperHistoryItem {
+  id: string;
+  routerId: string;
+  routerTitle: string;
+  moduleId: string;
+  moduleName: string;
+  rawInput: string;
+  primaryToken: string;
+  completeUrl: string;
+  terminateUrl: string;
+  quotafullUrl: string;
+  httpStatus?: number;
+  createdAt: string;
+}
+
+interface FaulAppConsoleProps {
+  user: User;
+  userRole: UserRole;
+  isAdmin: boolean;
+  userDataSources: DataSourceDoc[];
+  onSwitchWorkspaceTab: (
+    tab: WorkspaceTab,
+    jumperSubTab?: 'all' | 'surveys' | 'endpoints' | 'routers' | 'bulk_dispatch'
+  ) => void;
+  onSaveDataSource: (payload: ImportSourcePayload) => Promise<void>;
+  onCopyLink: (url: string) => void;
+  onOpenWebhooks: () => void;
+  onOpenTeamRoles: () => void;
+  onSignOut: () => void;
+}
+
+interface DarkRouterVisual {
+  icon: React.ComponentType<{ className?: string }>;
+  iconColor: string;
+  tileClass: string;
+}
+
+const DARK_ROUTER_VISUALS: Record<string, DarkRouterVisual> = {
+  baul_inicio: { icon: Home, iconColor: 'text-slate-300', tileClass: 'bg-slate-800/80 border-slate-700' },
+  baul_cint: { icon: TrendingUp, iconColor: 'text-emerald-400', tileClass: 'bg-indigo-500/15 border-indigo-500/30' },
+  baul_cint_v2: { icon: SlidersHorizontal, iconColor: 'text-indigo-400', tileClass: 'bg-violet-500/15 border-violet-500/30' },
+  baul_enrutadores_adicionales: { icon: Layers, iconColor: 'text-emerald-400', tileClass: 'bg-emerald-500/15 border-emerald-500/30' },
+  baul_ssi_dkr: { icon: Shield, iconColor: 'text-amber-400', tileClass: 'bg-amber-500/15 border-amber-500/30' },
+  baul_ssi_dkr2: { icon: Lock, iconColor: 'text-amber-400', tileClass: 'bg-yellow-500/15 border-yellow-500/30' },
+  baul_toluna: { icon: Users, iconColor: 'text-fuchsia-400', tileClass: 'bg-purple-500/15 border-purple-500/30' },
+  baul_samplicio: { icon: FlaskConical, iconColor: 'text-emerald-400', tileClass: 'bg-emerald-500/15 border-emerald-500/30' },
+  baul_spectrum: { icon: Radio, iconColor: 'text-teal-400', tileClass: 'bg-teal-500/15 border-teal-500/30' },
+  baul_spectrum_2: { icon: Activity, iconColor: 'text-cyan-400', tileClass: 'bg-cyan-500/15 border-cyan-500/30' },
+  baul_research_today: { icon: Microscope, iconColor: 'text-sky-400', tileClass: 'bg-sky-500/15 border-sky-500/30' },
+  baul_prodege: { icon: Star, iconColor: 'text-blue-400', tileClass: 'bg-blue-500/15 border-blue-500/30' },
+  baul_samplecube: { icon: Box, iconColor: 'text-rose-400', tileClass: 'bg-emerald-500/15 border-emerald-500/30' },
+  baul_opinion_network: { icon: MessageSquare, iconColor: 'text-rose-400', tileClass: 'bg-rose-500/15 border-rose-500/30' },
+  baul_jumpers_internos: { icon: Shuffle, iconColor: 'text-cyan-400', tileClass: 'bg-orange-500/15 border-orange-500/30' },
+  baul_edgeapi: { icon: Zap, iconColor: 'text-amber-400', tileClass: 'bg-sky-500/15 border-sky-500/30' },
+  baul_paradigsample: { icon: Network, iconColor: 'text-violet-300', tileClass: 'bg-purple-500/15 border-purple-500/30' },
+  baul_samplicity: { icon: Grid2x2, iconColor: 'text-emerald-400', tileClass: 'bg-teal-500/15 border-teal-500/30' },
+  baul_wisesample: { icon: Sprout, iconColor: 'text-emerald-400', tileClass: 'bg-emerald-500/15 border-emerald-500/30' },
+  baul_emi_rs: { icon: Mail, iconColor: 'text-indigo-400', tileClass: 'bg-indigo-500/15 border-indigo-500/30' },
+  baul_eliteopinio: { icon: Crown, iconColor: 'text-purple-400', tileClass: 'bg-purple-500/15 border-purple-500/30' },
+  baul_dashmr: { icon: Gauge, iconColor: 'text-sky-400', tileClass: 'bg-sky-500/15 border-sky-500/30' },
+  baul_mindsharesurveys: { icon: Send, iconColor: 'text-teal-400', tileClass: 'bg-teal-500/15 border-teal-500/30' },
+  baul_gowebsurveys: { icon: Globe, iconColor: 'text-emerald-400', tileClass: 'bg-emerald-500/15 border-emerald-500/30' },
+  baul_roirocket: { icon: Rocket, iconColor: 'text-rose-400', tileClass: 'bg-rose-500/15 border-rose-500/30' },
+  baul_sayso: { icon: Mic, iconColor: 'text-violet-400', tileClass: 'bg-violet-500/15 border-violet-500/30' },
+  baul_cpx: { icon: Flame, iconColor: 'text-amber-400', tileClass: 'bg-amber-500/15 border-amber-500/30' },
+  baul_qualtrics: { icon: Compass, iconColor: 'text-blue-400', tileClass: 'bg-blue-500/15 border-blue-500/30' },
+  baul_dynata_v2: { icon: Carrot, iconColor: 'text-orange-400', tileClass: 'bg-orange-500/15 border-orange-500/30' },
+  baul_bitlabs: { icon: Leaf, iconColor: 'text-emerald-400', tileClass: 'bg-emerald-500/15 border-emerald-500/30' },
+  baul_theoremreach: { icon: Waves, iconColor: 'text-cyan-400', tileClass: 'bg-cyan-500/15 border-cyan-500/30' },
+};
+
+function getDarkVisual(id: string): DarkRouterVisual {
+  return (
+    DARK_ROUTER_VISUALS[id] || {
+      icon: Layers,
+      iconColor: 'text-slate-300',
+      tileClass: 'bg-slate-800 border-slate-700',
+    }
+  );
+}
+
+function cleanLabel(router: BaulRouterItem, isAdmin: boolean): string {
+  const raw = router.shortLabel || router.name.split(' - ')[0] || router.name;
+  if (isAdmin) return raw;
+  return raw.replace(/baul\.app/gi, 'FAUL.APP').replace(/Baul/gi, 'FAUL');
+}
+
+function mapProviderType(provider: string): ProviderType {
+  const lower = provider.toLowerCase();
+  if (lower.includes('cint')) return 'Cint';
+  if (lower.includes('samplicio') || lower.includes('lucid')) return 'Samplicio';
+  if (lower.includes('spectrum')) return 'Spectrum';
+  if (lower.includes('qualtrics')) return 'Qualtrics';
+  if (lower.includes('dynata') || lower.includes('ssi')) return 'Dynata';
+  return 'Custom';
+}
+
+const CORE_EXTENDED_IDS = new Set([
+  'baul_wisesample',
+  'baul_qualtrics',
+  'baul_dynata_v2',
+  'baul_bitlabs',
+  'baul_theoremreach',
+  'baul_pollfish',
+  'baul_ipsos',
+  'baul_kantar',
+  'baul_innovatemr',
+]);
+
+export function FaulAppConsole({
+  user,
+  isAdmin,
+  userDataSources,
+  onSwitchWorkspaceTab,
+  onSaveDataSource,
+  onCopyLink,
+  onOpenWebhooks,
+  onOpenTeamRoles,
+  onSignOut,
+}: FaulAppConsoleProps) {
+  // All 33 routers (including INICIO, CINT3 / Enrutadores Adicionales, and JUMPERS INTERNOS) cleanly available under FAUL.APP
+  const visibleRouters = useMemo(() => BAUL_ROUTER_MODULES, []);
+
+  // Preferences persisted in localStorage
+  const [defaultStartView, setDefaultStartView] = useState<'workspace' | 'modules'>(() => {
+    try {
+      const saved = localStorage.getItem('faul_default_view_v1');
+      return saved === 'modules' ? 'modules' : 'workspace';
+    } catch {
+      return 'workspace';
+    }
+  });
+  const [autoInspectUrls, setAutoInspectUrls] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('faul_auto_inspect_v1') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const [viewMode, setViewMode] = useState<'workspace' | 'modules'>(defaultStartView);
+
+  const defaultCint = useMemo(
+    () => visibleRouters.find((r) => r.id === 'baul_cint') || visibleRouters[1] || BAUL_ROUTER_MODULES[1],
+    [visibleRouters]
+  );
+
+  const [selectedRouter, setSelectedRouter] = useState<BaulRouterItem>(defaultCint);
+  const routerSubModules = useMemo(() => getModulesForRouter(selectedRouter), [selectedRouter]);
+
+  const [selectedModuleId, setSelectedModuleId] = useState<string>(() => {
+    const cintSpecs = getModulesForRouter(defaultCint);
+    return cintSpecs.find((m) => m.name === 'Web Apinn')?.id || cintSpecs[0]?.id || 'cint_web_apinn';
+  });
+
+  const activeModule: FaulSubModuleSpec = useMemo(() => {
+    return routerSubModules.find((m) => m.id === selectedModuleId) || routerSubModules[0];
+  }, [routerSubModules, selectedModuleId]);
+
+  const [recentRouterId, setRecentRouterId] = useState<string>(() => {
+    try {
+      return localStorage.getItem('faul_recent_router_v1') || 'baul_spectrum';
+    } catch {
+      return 'baul_spectrum';
+    }
+  });
+
+  // Pinned / Favorite routers
+  const [pinnedRouterIds, setPinnedRouterIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('faul_pinned_routers_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return ['baul_cint', 'baul_ssi_dkr', 'baul_samplicio', 'baul_spectrum'];
+  });
+  const [gridFilterMode, setGridFilterMode] = useState<'all' | 'pinned'>('all');
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('faul_pinned_routers_v1', JSON.stringify(pinnedRouterIds));
+    } catch {
+      // ignore
+    }
+  }, [pinnedRouterIds]);
+
+  const togglePinRouter = (id: string) => {
+    setPinnedRouterIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [id, ...prev]
+    );
+  };
+
+  // Dropdown states
+  const [routerMenuOpen, setRouterMenuOpen] = useState(false);
+  const [moduleMenuOpen, setModuleMenuOpen] = useState(false);
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const routerMenuRef = useRef<HTMLDivElement>(null);
+  const moduleMenuRef = useRef<HTMLDivElement>(null);
+  const workspaceMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setRouterMenuOpen(false);
+        setModuleMenuOpen(false);
+        setWorkspaceMenuOpen(false);
+      }
+    };
+    const handlePointer = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (routerMenuRef.current && !routerMenuRef.current.contains(target)) {
+        setRouterMenuOpen(false);
+      }
+      if (moduleMenuRef.current && !moduleMenuRef.current.contains(target)) {
+        setModuleMenuOpen(false);
+      }
+      if (workspaceMenuRef.current && !workspaceMenuRef.current.contains(target)) {
+        setWorkspaceMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    document.addEventListener('mousedown', handlePointer);
+    return () => {
+      window.removeEventListener('keydown', handleKey);
+      document.removeEventListener('mousedown', handlePointer);
+    };
+  }, []);
+
+  // Available Modules grid search & toggle
+  const [moduleGridSearch, setModuleGridSearch] = useState('');
+  const [showExtendedGrid, setShowExtendedGrid] = useState(false);
+
+  // Tips collapsible sections
+  const [exampleTokenExpanded, setExampleTokenExpanded] = useState(false);
+  const [exampleUrlExpanded, setExampleUrlExpanded] = useState(true);
+
+  // Jumper search & extraction state
+  const [jumperSearchInput, setJumperSearchInput] = useState('');
+  const [manualFieldValues, setManualFieldValues] = useState<Record<string, string>>({});
+  const [selectedMacro, setSelectedMacro] = useState<string>(() => {
+    try {
+      return localStorage.getItem('faul_default_macro_v1') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [copiedOutcome, setCopiedOutcome] = useState<string | null>(null);
+
+  // Extra custom query params appended to generated exit links
+  const [customExtraParams, setCustomExtraParams] = useState<{ key: string; value: string }[]>([]);
+  const [newParamKey, setNewParamKey] = useState('');
+  const [newParamVal, setNewParamVal] = useState('');
+
+  // Crypto signer state
+  const [showCryptoPanel, setShowCryptoPanel] = useState(false);
+  const [cryptoAlgo, setCryptoAlgo] = useState<FaulCryptoAlgorithm>('hmac-sha256');
+  const [cryptoSecret, setCryptoSecret] = useState('');
+  const [cryptoResult, setCryptoResult] = useState<string | null>(null);
+  const [computingCrypto, setComputingCrypto] = useState(false);
+
+  useEffect(() => {
+    if (activeModule.cryptoAlgorithm) {
+      setCryptoAlgo(activeModule.cryptoAlgorithm);
+    }
+  }, [activeModule.cryptoAlgorithm]);
+
+  // Live probe & dispatch verification state
+  const [probingLive, setProbingLive] = useState(false);
+  const [liveProbeResult, setLiveProbeResult] = useState<ProbeSummary | null>(null);
+  const [discoveredExitUrls, setDiscoveredExitUrls] = useState<string[]>([]);
+  const [dispatchState, setDispatchState] = useState<Record<string, DispatchVerification>>({});
+  const [savingToDb, setSavingToDb] = useState(false);
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+
+  // Footer & Utility Drawers
+  const [activeModal, setActiveModal] = useState<
+    null | 'announcements' | 'chat' | 'tutorials' | 'support' | 'settings' | 'history'
+  >(null);
+
+  // Jumper History Log persisted in localStorage
+  const [jumperHistory, setJumperHistory] = useState<JumperHistoryItem[]>(() => {
+    try {
+      const raw = localStorage.getItem('faul_jumper_history_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed.slice(0, 100);
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('faul_jumper_history_v1', JSON.stringify(jumperHistory.slice(0, 100)));
+    } catch {
+      // ignore
+    }
+  }, [jumperHistory]);
+
+  // Comments / Chat Group local persistence
+  const [comments, setComments] = useState<ModuleCommentItem[]>(() => {
+    try {
+      const cached = localStorage.getItem('faul_module_comments_v1');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [
+      {
+        id: 'c_init_1',
+        author: 'SURVEYMM',
+        routerCode: 'CINT',
+        moduleName: 'Web Apinn',
+        text: 'UUID 8-4-4-4-12 auto-detects cleanly when pasting full Cint start URLs with &rvsid= and &ssid=.',
+        createdAt: new Date(Date.now() - 3600_000).toISOString(),
+      },
+    ];
+  });
+  const [commentDraft, setCommentDraft] = useState('');
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('faul_module_comments_v1', JSON.stringify(comments.slice(0, 80)));
+    } catch {
+      // ignore
+    }
+  }, [comments]);
+
+  const selectRouterAndModule = (router: BaulRouterItem, capMode?: RouterCapabilityMode | string) => {
+    if (router.id === 'baul_inicio') {
+      setViewMode('modules');
+      setRouterMenuOpen(false);
+      return;
+    }
+
+    setSelectedRouter(router);
+    setViewMode('workspace');
+    setRecentRouterId(router.id);
+    try {
+      localStorage.setItem('faul_recent_router_v1', router.id);
+    } catch {
+      // ignore
+    }
+
+    const specs = getModulesForRouter(router);
+    let targetSpec = specs[0];
+    if (capMode) {
+      const match = specs.find((s) => s.name.toLowerCase() === capMode.toLowerCase());
+      if (match) targetSpec = match;
+      else if (capMode === 'Generator') {
+        targetSpec = specs.find((s) => s.group === 'generators') || specs[0];
+      }
+    } else if (router.id === 'baul_cint') {
+      targetSpec = specs.find((s) => s.name === 'Web Apinn') || specs[0];
+    }
+
+    setSelectedModuleId(targetSpec.id);
+    setManualFieldValues({});
+    setLiveProbeResult(null);
+    setDiscoveredExitUrls([]);
+    setDispatchState({});
+    setCryptoResult(null);
+    setRouterMenuOpen(false);
+    setModuleMenuOpen(false);
+  };
+
+  const handleSelectModuleSpec = (spec: FaulSubModuleSpec) => {
+    setSelectedModuleId(spec.id);
+    setManualFieldValues({});
+    setLiveProbeResult(null);
+    setDiscoveredExitUrls([]);
+    setDispatchState({});
+    setCryptoResult(null);
+    setModuleMenuOpen(false);
+  };
+
+  // Smart extraction computation
+  const extraction = useMemo(
+    () => smartExtractTokensFromInput(jumperSearchInput, manualFieldValues, activeModule),
+    [jumperSearchInput, manualFieldValues, activeModule]
+  );
+
+  const extraParamsMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    customExtraParams.forEach((p) => {
+      if (p.key.trim() && p.value.trim()) {
+        map[p.key.trim()] = p.value.trim();
+      }
+    });
+    return map;
+  }, [customExtraParams]);
+
+  // Build live jumper exit URLs
+  const exitUrls = useMemo(() => {
+    const raw = activeModule.buildExitUrls(
+      extraction.extractedParams,
+      selectedRouter,
+      extraParamsMap
+    );
+    if (!selectedMacro) return raw;
+    return {
+      complete: applyRespondentMacroToUrl(raw.complete, selectedMacro),
+      terminate: applyRespondentMacroToUrl(raw.terminate, selectedMacro),
+      quotafull: applyRespondentMacroToUrl(raw.quotafull, selectedMacro),
+      security: applyRespondentMacroToUrl(raw.security, selectedMacro),
+    };
+  }, [activeModule, extraction.extractedParams, selectedRouter, selectedMacro, extraParamsMap]);
+
+  const routerTitle = cleanLabel(selectedRouter, isAdmin);
+
+  const recordHistoryEntry = (httpStatus?: number) => {
+    const primaryTok =
+      extraction.extractedParams[activeModule.primaryFieldKey] || activeModule.exampleTokenValue;
+    const item: JumperHistoryItem = {
+      id: `jh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      routerId: selectedRouter.id,
+      routerTitle,
+      moduleId: activeModule.id,
+      moduleName: activeModule.name,
+      rawInput: jumperSearchInput.trim() || primaryTok,
+      primaryToken: primaryTok,
+      completeUrl: exitUrls.complete,
+      terminateUrl: exitUrls.terminate,
+      quotafullUrl: exitUrls.quotafull,
+      httpStatus,
+      createdAt: new Date().toISOString(),
+    };
+    setJumperHistory((prev) => [item, ...prev].slice(0, 100));
+  };
+
+  const handleCopy = (key: string, value: string) => {
+    onCopyLink(value);
+    setCopiedOutcome(key);
+    setTimeout(() => setCopiedOutcome((prev) => (prev === key ? null : prev)), 2000);
+  };
+
+  const handleGenerateRandomTokens = () => {
+    const uuid =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `dbX7aX7a-${Math.floor(1000 + Math.random() * 9000)}-4237-b2a7-${Date.now().toString().slice(-12)}`;
+    const nextManual: Record<string, string> = {};
+    activeModule.fields.forEach((f) => {
+      if (
+        f.key === 'fingerprint' ||
+        f.key === 'psid' ||
+        f.key === 'id' ||
+        f.key === 'rid' ||
+        f.key === 'transaction_id' ||
+        f.key === 'risn'
+      ) {
+        nextManual[f.key] = f.key === 'fingerprint' ? uuid : f.placeholder || uuid;
+      } else {
+        nextManual[f.key] = f.placeholder;
+      }
+    });
+    setManualFieldValues(nextManual);
+    setJumperSearchInput(uuid);
+  };
+
+  const handleComputeSignature = async () => {
+    setComputingCrypto(true);
+    try {
+      const res = await fetch('/api/faul/process-jumper', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          input: jumperSearchInput || activeModule.exampleUrl,
+          secretKey: cryptoSecret,
+          hashAlgorithm: cryptoAlgo,
+          hashPayload:
+            extraction.extractedParams[activeModule.primaryFieldKey] ||
+            jumperSearchInput ||
+            activeModule.exampleTokenValue,
+          inspectLive: false,
+        }),
+      });
+      const data = await res.json();
+      if (data.signature) {
+        setCryptoResult(data.signature);
+        const targetKey = activeModule.signatureFieldKey || 'hash';
+        setManualFieldValues((prev) => ({
+          ...prev,
+          [targetKey]: data.signature,
+        }));
+      }
+    } finally {
+      setComputingCrypto(false);
+    }
+  };
+
+  const handleInspectLiveUrl = async (overrideInput?: string) => {
+    const rawCandidate = overrideInput !== undefined ? overrideInput : jumperSearchInput;
+    const targetUrl =
+      extraction.detectedUrl ||
+      (rawCandidate.trim().startsWith('http') ? rawCandidate.trim() : '');
+
+    if (!targetUrl) {
+      setLiveProbeResult({
+        url: activeModule.exampleUrl,
+        status: 'degraded',
+        httpStatus: 0,
+        latencyMs: 0,
+        finalUrl: '',
+        redirectChain: [],
+        error:
+          'Paste a full https:// survey URL into Search Jumper to inspect live HTTP headers and redirects.',
+      });
+      return;
+    }
+
+    setProbingLive(true);
+    setLiveProbeResult(null);
+    setDiscoveredExitUrls([]);
+    try {
+      const res = await fetch('/api/faul/process-jumper', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          input: targetUrl,
+          secretKey: cryptoSecret,
+          hashAlgorithm: cryptoAlgo,
+          inspectLive: true,
+        }),
+      });
+      const data = await res.json();
+      if (data.probe) {
+        setLiveProbeResult(data.probe);
+        recordHistoryEntry(data.probe.httpStatus);
+      }
+      if (Array.isArray(data.discoveredExitUrls)) {
+        setDiscoveredExitUrls(data.discoveredExitUrls);
+      }
+    } catch (err) {
+      setLiveProbeResult({
+        url: targetUrl,
+        status: 'unreachable',
+        httpStatus: 0,
+        latencyMs: 0,
+        finalUrl: '',
+        redirectChain: [],
+        error: err instanceof Error ? err.message : 'Unable to probe URL',
+      });
+    } finally {
+      setProbingLive(false);
+    }
+  };
+
+  const handleJumperInputChange = (val: string) => {
+    setJumperSearchInput(val);
+    if (autoInspectUrls && /^https?:\/\/[^\s]{10,}$/i.test(val.trim())) {
+      void handleInspectLiveUrl(val.trim());
+    }
+  };
+
+  const handleTestDispatch = async (
+    outcomeKey: 'complete' | 'terminate' | 'quotafull' | 'security',
+    url: string
+  ) => {
+    setDispatchState((prev) => ({
+      ...prev,
+      [outcomeKey]: { loading: true, outcome: outcomeKey },
+    }));
+    try {
+      const res = await fetch('/api/routers/test-callback-dispatch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          callbackUrl: url,
+          mode: 'both',
+          outcome: outcomeKey === 'security' ? 'terminate' : outcomeKey,
+          respondentId:
+            extraction.extractedParams[activeModule.primaryFieldKey] ||
+            activeModule.exampleTokenValue,
+          routerName: routerTitle,
+          provider: selectedRouter.provider,
+        }),
+      });
+      const data = await res.json();
+      const httpCode = data.dispatch?.httpStatus || data.probe?.httpStatus || res.status;
+      setDispatchState((prev) => ({
+        ...prev,
+        [outcomeKey]: {
+          loading: false,
+          outcome: outcomeKey,
+          verified: Boolean(data.verified),
+          httpStatus: httpCode,
+          latencyMs: data.dispatch?.latencyMs || data.probe?.latencyMs || 0,
+          snippet:
+            data.dispatch?.responseSnippet ||
+            (data.verified ? 'Callback payload verified' : 'Check endpoint response'),
+          error: data.error,
+        },
+      }));
+      recordHistoryEntry(httpCode);
+    } catch (err) {
+      setDispatchState((prev) => ({
+        ...prev,
+        [outcomeKey]: {
+          loading: false,
+          outcome: outcomeKey,
+          verified: false,
+          error: err instanceof Error ? err.message : 'Dispatch failed',
+        },
+      }));
+    }
+  };
+
+  const handleSaveModuleToSources = async () => {
+    setSavingToDb(true);
+    setSavedNotice(null);
+    try {
+      const tracked = Array.from(
+        new Set([
+          ...selectedRouter.inputs.map((i) => i.param),
+          ...Object.keys(extraction.extractedParams),
+          ...Object.keys(extraParamsMap),
+        ])
+      ).slice(0, 12);
+
+      await onSaveDataSource({
+        name: `${routerTitle} · ${activeModule.name}`,
+        providerType: mapProviderType(selectedRouter.provider),
+        baseUrl: selectedRouter.baseUrl.includes('baul.app')
+          ? exitUrls.complete.split('?')[0]
+          : selectedRouter.baseUrl,
+        trackedParams: tracked.length > 0 ? tracked : ['psid', 'pid'],
+        defaultParams: { ...extraction.extractedParams, ...extraParamsMap },
+        redirectCompleteUrl: exitUrls.complete,
+        redirectTerminateUrl: exitUrls.terminate,
+        redirectQuotafullUrl: exitUrls.quotafull,
+        callbackUrl: exitUrls.complete,
+        status: 'active',
+        notes: `Saved from FAUL.APP (${routerTitle} / ${activeModule.name})`,
+      });
+      setSavedNotice(`Saved "${routerTitle} · ${activeModule.name}" to Data Sources.`);
+      setTimeout(() => setSavedNotice(null), 3500);
+    } finally {
+      setSavingToDb(false);
+    }
+  };
+
+  const handleExportHistoryCsv = () => {
+    if (jumperHistory.length === 0) return;
+    const headers = [
+      'Timestamp',
+      'Router',
+      'Module',
+      'Primary Token',
+      'HTTP Status',
+      'Complete URL',
+      'Terminate URL',
+      'Quotafull URL',
+      'Input',
+    ];
+    const escape = (v: unknown) => {
+      const s = v === null || v === undefined ? '' : String(v);
+      const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+    };
+    const rows = jumperHistory.map((h) =>
+      [
+        h.createdAt,
+        h.routerTitle,
+        h.moduleName,
+        h.primaryToken,
+        h.httpStatus ?? '',
+        h.completeUrl,
+        h.terminateUrl,
+        h.quotafullUrl,
+        h.rawInput,
+      ]
+        .map(escape)
+        .join(',')
+    );
+    triggerCsvDownload(
+      `faul_app_history_${new Date().toISOString().slice(0, 10)}.csv`,
+      `\uFEFF${[headers.map(escape).join(','), ...rows].join('\r\n')}`
+    );
+  };
+
+  const handleAddComment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!commentDraft.trim()) return;
+    const item: ModuleCommentItem = {
+      id: `cmt_${Date.now()}`,
+      author: userHandle,
+      routerCode: routerTitle,
+      moduleName: activeModule.name,
+      text: commentDraft.trim(),
+      createdAt: new Date().toISOString(),
+    };
+    setComments((prev) => [item, ...prev]);
+    setCommentDraft('');
+  };
+
+  // Filtered routers for Available Modules grid
+  const filteredGridRouters = useMemo(() => {
+    const q = moduleGridSearch.trim().toLowerCase();
+    const list = visibleRouters.filter((r) => r.id !== 'baul_inicio');
+    return list.filter((r) => {
+      if (gridFilterMode === 'pinned' && !pinnedRouterIds.includes(r.id)) {
+        return false;
+      }
+      if (!q) {
+        if (!showExtendedGrid && gridFilterMode === 'all' && CORE_EXTENDED_IDS.has(r.id)) {
+          return false;
+        }
+        return true;
+      }
+      const hay = `${r.shortLabel || ''} ${r.routerCode || ''} ${r.name} ${r.provider} ${(
+        r.moduleModes || []
+      ).join(' ')}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [visibleRouters, moduleGridSearch, showExtendedGrid, gridFilterMode, pinnedRouterIds]);
+
+  const userHandle = useMemo(() => {
+    const raw = user.displayName || user.email?.split('@')[0] || 'RESEARCHER';
+    return raw.toUpperCase().slice(0, 14);
+  }, [user]);
+
+  const coreSubModules = useMemo(
+    () => routerSubModules.filter((m) => m.group === 'core'),
+    [routerSubModules]
+  );
+  const generatorSubModules = useMemo(
+    () => routerSubModules.filter((m) => m.group === 'generators'),
+    [routerSubModules]
+  );
+
+  const isConnectedInDb = userDataSources.some(
+    (ds) =>
+      ds.name.toLowerCase().includes(routerTitle.toLowerCase()) ||
+      ds.baseUrl.toLowerCase() === selectedRouter.baseUrl.toLowerCase()
+  );
+
+  return (
+    <div
+      className="min-h-screen flex flex-col text-slate-200 selection:bg-violet-500/30 selection:text-violet-100"
+      style={{
+        backgroundColor: '#070b14',
+        backgroundImage:
+          'radial-gradient(ellipse 65% 40% at 50% 100%, rgba(16, 185, 129, 0.11), transparent), radial-gradient(ellipse 60% 35% at 50% 0%, rgba(124, 111, 247, 0.08), transparent), linear-gradient(rgba(148, 163, 184, 0.035) 1px, transparent 1px), linear-gradient(90deg, rgba(148, 163, 184, 0.035) 1px, transparent 1px)',
+        backgroundSize: '100% 100%, 100% 100%, 48px 48px, 48px 48px',
+      }}
+    >
+      {/* TOP BAR */}
+      <header className="sticky top-0 z-40 h-14 px-4 sm:px-6 border-b border-slate-800/80 bg-[#080d1a]/90 backdrop-blur-md flex items-center justify-between gap-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => setViewMode('modules')}
+            className="flex items-center gap-2.5 group cursor-pointer shrink-0"
+            title="FAUL.APP — Available Modules"
+          >
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-slate-800 to-slate-950 border border-violet-500/40 flex items-center justify-center shadow-inner">
+              <span className="font-display font-bold text-sm bg-gradient-to-br from-violet-400 to-emerald-400 bg-clip-text text-transparent">
+                F
+              </span>
+            </div>
+            <span className="font-display text-sm font-bold tracking-wide text-white hidden sm:inline">
+              FAUL.APP
+            </span>
+          </button>
+
+          <div className="flex items-center gap-2 text-xs text-slate-400 min-w-0">
+            <span className="text-slate-600">/</span>
+            {viewMode === 'modules' ? (
+              <span className="font-semibold text-slate-200 truncate">AVAILABLE MODULES</span>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('modules')}
+                  className="font-semibold text-slate-300 hover:text-white transition-colors truncate cursor-pointer"
+                >
+                  {routerTitle}
+                </button>
+                <span className="text-slate-600">/</span>
+                <span className="font-medium text-slate-200 truncate">{activeModule.name}</span>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Right Header Controls */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setActiveModal('history')}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900/90 border border-slate-800 text-slate-300 hover:text-white hover:border-slate-700 transition-colors cursor-pointer"
+            title="Recent Jumpers History"
+          >
+            <Clock className="w-3.5 h-3.5 text-sky-400" />
+            <span className="hidden md:inline">History</span>
+            <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+              ({jumperHistory.length})
+            </span>
+          </button>
+
+          {/* Switch to SaaS Workspace Views */}
+          <div ref={workspaceMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setWorkspaceMenuOpen((p) => !p)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900/90 border border-slate-800 text-slate-300 hover:text-white hover:border-slate-700 transition-colors cursor-pointer"
+            >
+              <LayoutGrid className="w-3.5 h-3.5 text-emerald-400" />
+              <span className="hidden md:inline">Studio Tools</span>
+              <ChevronDown className="w-3 h-3 text-slate-500" />
+            </button>
+
+            {workspaceMenuOpen && (
+              <div className="absolute right-0 mt-2 w-60 rounded-xl bg-[#101626] border border-slate-800 shadow-2xl py-1.5 z-50">
+                <div className="px-3 py-1.5 text-[10px] font-mono uppercase tracking-wider text-slate-500">
+                  Switch Workspace
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceMenuOpen(false);
+                    onSwitchWorkspaceTab('surveys');
+                  }}
+                  className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
+                >
+                  <span>Surveys &amp; Builder</span>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceMenuOpen(false);
+                    onSwitchWorkspaceTab('sources');
+                  }}
+                  className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
+                >
+                  <span>Data Sources ({userDataSources.length})</span>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceMenuOpen(false);
+                    onSwitchWorkspaceTab('jumpers', 'bulk_dispatch');
+                  }}
+                  className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
+                >
+                  <span>Bulk RID Simulator &amp; CSV</span>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceMenuOpen(false);
+                    onSwitchWorkspaceTab('jumper_studio');
+                  }}
+                  className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
+                >
+                  <span>Interactive Jumper Studio</span>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceMenuOpen(false);
+                    onSwitchWorkspaceTab('analytics');
+                  }}
+                  className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
+                >
+                  <span>Analytics &amp; Export</span>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceMenuOpen(false);
+                    onSwitchWorkspaceTab('ai_chat');
+                  }}
+                  className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
+                >
+                  <span>AI Assistant</span>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                </button>
+                <div className="my-1 border-t border-slate-800" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceMenuOpen(false);
+                    onOpenWebhooks();
+                  }}
+                  className="w-full px-3 py-2 text-left text-xs text-slate-300 hover:bg-slate-800/70 cursor-pointer"
+                >
+                  Webhooks &amp; Slack
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceMenuOpen(false);
+                    onOpenTeamRoles();
+                  }}
+                  className="w-full px-3 py-2 text-left text-xs text-slate-300 hover:bg-slate-800/70 cursor-pointer"
+                >
+                  Team &amp; Permissions
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceMenuOpen(false);
+                    onSignOut();
+                  }}
+                  className="w-full px-3 py-2 text-left text-xs text-rose-400 hover:bg-rose-500/10 flex items-center gap-2 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign Out</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setActiveModal('announcements')}
+            className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/70 transition-colors cursor-pointer"
+            aria-label="Announcements"
+            title="Announcements"
+          >
+            <Bell className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveModal('settings')}
+            className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/70 transition-colors cursor-pointer"
+            aria-label="FAUL.APP Settings"
+            title="Settings"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setWorkspaceMenuOpen((p) => !p)}
+            className="inline-flex items-center gap-2 pl-1.5 pr-3 py-1 rounded-full bg-[#121a30] border border-violet-500/40 hover:border-violet-400/60 transition-colors cursor-pointer"
+          >
+            <span className="w-6 h-6 rounded-full bg-violet-600 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+              {userHandle.slice(0, 2)}
+            </span>
+            <span className="font-mono text-[11px] font-semibold text-indigo-100 tracking-wide">
+              {userHandle}
+            </span>
+          </button>
+        </div>
+      </header>
+
+      {/* MAIN CONTENT */}
+      <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5 space-y-4">
+        {/* VIEW 1: AVAILABLE MODULES GRID (Screenshot 3) */}
+        {viewMode === 'modules' ? (
+          <div className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Grid2x2 className="w-4 h-4 text-violet-400" />
+                <h1 className="font-mono text-xs font-semibold uppercase tracking-[0.14em] text-slate-300">
+                  AVAILABLE MODULES
+                </h1>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setGridFilterMode((p) => (p === 'pinned' ? 'all' : 'pinned'))
+                  }
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
+                    gridFilterMode === 'pinned'
+                      ? 'bg-amber-500/20 border-amber-500/40 text-amber-200'
+                      : 'bg-[#101626] border-slate-800 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Star className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Pinned ({pinnedRouterIds.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowExtendedGrid((p) => !p)}
+                  className="px-3 py-1.5 text-xs font-medium rounded-lg bg-[#101626] border border-slate-800 text-slate-300 hover:text-white hover:border-slate-700 transition-colors cursor-pointer"
+                >
+                  {showExtendedGrid ? 'Core 24 Modules' : `Show All (${visibleRouters.length - 1})`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('workspace')}
+                  className="px-3 py-1.5 text-xs font-medium rounded-lg bg-violet-600/20 border border-violet-500/40 text-violet-200 hover:bg-violet-600/30 transition-colors cursor-pointer"
+                >
+                  Return to {routerTitle}
+                </button>
+              </div>
+            </div>
+
+            {/* Search Modules Bar */}
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-500 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={moduleGridSearch}
+                onChange={(e) => setModuleGridSearch(e.target.value)}
+                placeholder="Search modules..."
+                className="w-full pl-11 pr-4 py-2.5 rounded-xl bg-[#0b1121] border border-slate-800 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-500/60"
+              />
+            </div>
+
+            {/* Responsive Cards Grid */}
+            {filteredGridRouters.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-800 bg-[#0b1121]/60 py-10 text-center text-xs text-slate-400">
+                No modules match your current filter.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-7 gap-3">
+                {filteredGridRouters.map((router) => {
+                  const visual = getDarkVisual(router.id);
+                  const Icon = visual.icon;
+                  const label = cleanLabel(router, isAdmin);
+                  const isRecent = router.id === (recentRouterId || 'baul_spectrum');
+                  const isPinned = pinnedRouterIds.includes(router.id);
+                  const modes =
+                    router.moduleModes && router.moduleModes.length > 0
+                      ? router.moduleModes
+                      : (['Hostname', 'Generator'] as RouterCapabilityMode[]);
+
+                  return (
+                    <div
+                      key={router.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => selectRouterAndModule(router)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          selectRouterAndModule(router);
+                        }
+                      }}
+                      className="relative group rounded-xl bg-[#0b1123] border border-slate-800/90 hover:border-violet-500/50 hover:bg-[#0f1730] p-3.5 transition-all cursor-pointer flex flex-col justify-between gap-3"
+                    >
+                      {isRecent && (
+                        <span className="absolute -top-2 right-8 px-2 py-0.5 rounded-full bg-violet-600 text-white text-[9px] font-bold tracking-wider uppercase shadow">
+                          RECENT
+                        </span>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          togglePinRouter(router.id);
+                        }}
+                        className="absolute top-2.5 right-2.5 p-1 rounded text-slate-600 hover:text-amber-300 cursor-pointer"
+                        title={isPinned ? 'Unpin router' : 'Pin router'}
+                        aria-label={isPinned ? 'Unpin router' : 'Pin router'}
+                      >
+                        <Star
+                          className={`w-3.5 h-3.5 ${
+                            isPinned ? 'fill-amber-400 text-amber-400' : ''
+                          }`}
+                        />
+                      </button>
+
+                      <div className="flex items-center justify-between gap-2 pr-4">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div
+                            className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${visual.tileClass}`}
+                          >
+                            <Icon className={`w-4 h-4 ${visual.iconColor}`} />
+                          </div>
+                          <div className="min-w-0">
+                            <h2 className="font-display text-xs font-bold text-slate-100 uppercase truncate">
+                              {label}
+                            </h2>
+                            <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                              {modes.map((mode) => (
+                                <button
+                                  key={mode}
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    selectRouterAndModule(router, mode);
+                                  }}
+                                  className={`px-2 py-0.5 text-[10px] font-semibold rounded border transition-colors cursor-pointer ${
+                                    mode === 'Generator'
+                                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
+                                      : mode === 'Basic'
+                                      ? 'bg-sky-500/15 text-sky-300 border-sky-500/30 hover:bg-sky-500/25'
+                                      : mode === 'High'
+                                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/30 hover:bg-amber-500/25'
+                                      : mode === 'Sname'
+                                      ? 'bg-violet-500/15 text-violet-300 border-violet-500/30 hover:bg-violet-500/25'
+                                      : 'bg-amber-500/10 text-amber-200 border-amber-500/25 hover:bg-amber-500/20'
+                                  }`}
+                                >
+                                  {mode}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                        <ChevronRight className="w-3.5 h-3.5 text-slate-600 group-hover:text-slate-300 shrink-0" />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : (
+          /* VIEW 2: ROUTER & MODULE WORKSPACE (Screenshots 1 & 2) */
+          <div className="space-y-4">
+            {/* TOP DROPDOWN SELECTORS: SELECT THE ROUTER & SELECT A MODULE */}
+            <div className="flex flex-wrap items-center gap-3">
+              {/* SELECT THE ROUTER */}
+              <div ref={routerMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRouterMenuOpen((p) => !p);
+                    setModuleMenuOpen(false);
+                  }}
+                  aria-expanded={routerMenuOpen}
+                  className="inline-flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-gradient-to-b from-[#1e2433] to-[#141824] border border-slate-700/80 hover:border-slate-500 text-xs font-semibold tracking-wider uppercase text-slate-100 shadow-lg cursor-pointer transition-all"
+                >
+                  <AppWindow className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span>SELECT THE ROUTER</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
+                      routerMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {routerMenuOpen && (
+                  <div className="absolute left-0 mt-2 w-72 rounded-xl bg-[#191b22] border border-slate-700/80 shadow-2xl py-1.5 z-50 max-h-[70vh] overflow-y-auto">
+                    {visibleRouters.map((router) => {
+                      const visual = getDarkVisual(router.id);
+                      const Icon = visual.icon;
+                      const isCurrent = router.id === selectedRouter.id;
+                      const isPinned = pinnedRouterIds.includes(router.id);
+                      const label = cleanLabel(router, isAdmin);
+                      return (
+                        <button
+                          key={router.id}
+                          type="button"
+                          onClick={() => selectRouterAndModule(router)}
+                          className={`w-full px-3.5 py-2 text-left text-[11px] font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                            isCurrent
+                              ? 'bg-emerald-500/15 text-white font-semibold'
+                              : 'text-slate-200 hover:bg-white/5'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <Icon className={`w-3.5 h-3.5 shrink-0 ${visual.iconColor}`} />
+                            <span className="truncate">{label}</span>
+                          </span>
+                          {isPinned && router.id !== 'baul_inicio' && (
+                            <Star className="w-3 h-3 fill-amber-400 text-amber-400 shrink-0" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* SELECT A MODULE */}
+              <div ref={moduleMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModuleMenuOpen((p) => !p);
+                    setRouterMenuOpen(false);
+                  }}
+                  aria-expanded={moduleMenuOpen}
+                  className="inline-flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-gradient-to-b from-[#1e2433] to-[#141824] border border-slate-700/80 hover:border-slate-500 text-xs font-semibold tracking-wider uppercase text-slate-100 shadow-lg cursor-pointer transition-all"
+                >
+                  <AppWindow className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span>SELECT A MODULE</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
+                      moduleMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {moduleMenuOpen && (
+                  <div className="absolute left-0 mt-2 w-72 rounded-xl bg-[#191b22] border border-slate-700/80 shadow-2xl py-1.5 z-50 max-h-[70vh] overflow-y-auto">
+                    {coreSubModules.map((mod) => {
+                      const isActive = mod.id === activeModule.id;
+                      return (
+                        <button
+                          key={mod.id}
+                          type="button"
+                          onClick={() => handleSelectModuleSpec(mod)}
+                          className={`w-full px-4 py-2 text-left text-xs transition-colors cursor-pointer ${
+                            isActive
+                              ? 'bg-gradient-to-r from-rose-950/80 to-transparent text-white font-semibold border-l-2 border-emerald-400'
+                              : 'text-slate-200 hover:bg-white/5'
+                          }`}
+                        >
+                          {mod.name}
+                        </button>
+                      );
+                    })}
+
+                    {generatorSubModules.length > 0 && (
+                      <>
+                        <div className="px-4 py-1.5 mt-1 text-[10px] font-mono font-bold tracking-widest text-emerald-400 uppercase border-t border-slate-800/80">
+                          --GENERATORS--
+                        </div>
+                        {generatorSubModules.map((mod) => {
+                          const isActive = mod.id === activeModule.id;
+                          return (
+                            <button
+                              key={mod.id}
+                              type="button"
+                              onClick={() => handleSelectModuleSpec(mod)}
+                              className={`w-full px-4 py-2 text-left text-xs flex items-center gap-2 transition-colors cursor-pointer ${
+                                isActive
+                                  ? 'bg-gradient-to-r from-rose-950/80 to-transparent text-white font-semibold'
+                                  : 'text-slate-200 hover:bg-white/5'
+                              }`}
+                            >
+                              {isActive && <Wand2 className="w-3 h-3 text-sky-400 shrink-0" />}
+                              <span className="truncate">{mod.name}</span>
+                            </button>
+                          );
+                        })}
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Right Quick Actions */}
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => togglePinRouter(selectedRouter.id)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#0d1426] border border-slate-800 hover:border-slate-700 text-xs text-slate-300 hover:text-white cursor-pointer transition-colors"
+                >
+                  <Star
+                    className={`w-3.5 h-3.5 ${
+                      pinnedRouterIds.includes(selectedRouter.id)
+                        ? 'fill-amber-400 text-amber-400'
+                        : 'text-slate-500'
+                    }`}
+                  />
+                  <span>{pinnedRouterIds.includes(selectedRouter.id) ? 'Pinned' : 'Pin'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('modules')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#0d1426] border border-slate-800 hover:border-slate-700 text-xs text-slate-300 hover:text-white cursor-pointer transition-colors"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>All Modules</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={savingToDb}
+                  onClick={handleSaveModuleToSources}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/25 text-xs font-medium text-emerald-200 cursor-pointer disabled:opacity-50 transition-colors"
+                >
+                  <Database className="w-3.5 h-3.5" />
+                  <span>
+                    {savingToDb
+                      ? 'Saving...'
+                      : isConnectedInDb
+                      ? 'Update in Data Sources'
+                      : 'Save to Data Sources'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {savedNotice && (
+              <div className="rounded-lg bg-emerald-500/15 border border-emerald-500/35 px-4 py-2.5 text-xs text-emerald-200 flex items-center justify-between">
+                <span className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  {savedNotice}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSavedNotice(null)}
+                  className="text-emerald-300 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* ROUTER TIPS & QUICK FLOW CARD */}
+            <section className="rounded-2xl bg-[#091020]/90 border border-violet-500/25 p-5 space-y-4 shadow-xl">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                <h2 className="font-display text-sm font-bold text-white">
+                  {routerTitle} — tips
+                </h2>
+                <span className="text-slate-400">{activeModule.tipSummary}</span>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-1">
+                <div className="space-y-2">
+                  <h3 className="font-mono text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    WHAT TO CHECK
+                  </h3>
+                  <ul className="space-y-1.5 text-xs text-slate-300">
+                    {activeModule.whatToCheck.map((item, idx) => (
+                      <li key={idx} className="flex items-start gap-2 leading-relaxed">
+                        <span className="text-slate-500 mt-0.5">•</span>
+                        <span>
+                          <strong className="text-slate-100">{item.label}</strong>
+                          {item.code && (
+                            <>
+                              {' '}
+                              <code className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 font-mono text-[11px] text-sky-300">
+                                {item.code}
+                              </code>
+                            </>
+                          )}{' '}
+                          — {item.detail}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="space-y-2">
+                  <h3 className="font-mono text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    QUICK FLOW
+                  </h3>
+                  <ul className="space-y-1.5 text-xs text-slate-300">
+                    {activeModule.quickFlow.map((step, idx) => (
+                      <li key={idx} className="flex items-start gap-2 leading-relaxed">
+                        <span className="text-slate-500 mt-0.5">•</span>
+                        <span>{step}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+
+              {/* Collapsible Accordion 1 */}
+              <div className="rounded-lg border border-slate-800 bg-[#0b1326] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setExampleTokenExpanded((p) => !p)}
+                  className="w-full px-4 py-2.5 text-left text-xs font-semibold text-slate-200 hover:bg-white/[0.02] flex items-center justify-between cursor-pointer"
+                >
+                  <span>
+                    Example · {activeModule.primaryTokenLabel.toLowerCase()} (tap to expand)
+                  </span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
+                      exampleTokenExpanded ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+                {exampleTokenExpanded && (
+                  <div className="px-4 pb-3 pt-1 border-t border-slate-800/70 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div className="flex items-center gap-2 font-mono text-amber-300">
+                      <span>{activeModule.primaryTokenLabel}=</span>
+                      <code className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800">
+                        {activeModule.exampleTokenValue}
+                      </code>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setJumperSearchInput(activeModule.exampleTokenValue)}
+                      className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-medium cursor-pointer"
+                    >
+                      Use Sample Token
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Collapsible Accordion 2 */}
+              <div className="rounded-lg border border-emerald-500/25 bg-[#07151a]/70 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setExampleUrlExpanded((p) => !p)}
+                  className="w-full px-4 py-2.5 text-left text-xs font-semibold text-emerald-300 hover:bg-emerald-500/[0.04] flex items-center justify-between cursor-pointer"
+                >
+                  <span>▾ See example URL &amp; how to extract</span>
+                  <span className="text-[11px] font-mono text-emerald-400/80">
+                    {exampleUrlExpanded ? 'Hide' : 'Show'}
+                  </span>
+                </button>
+                {exampleUrlExpanded && (
+                  <div className="px-4 pb-4 pt-2 border-t border-emerald-500/20 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        URL EXAMPLE:
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setJumperSearchInput(activeModule.exampleUrl)}
+                        className="px-2.5 py-1 rounded bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/25 text-emerald-200 text-[11px] font-medium cursor-pointer"
+                      >
+                        Load Example into Jumper
+                      </button>
+                    </div>
+                    <div className="px-3 py-2.5 rounded-lg bg-[#050b16] border border-violet-500/30 font-mono text-xs text-sky-300 break-all">
+                      {activeModule.exampleUrl}
+                    </div>
+                    <div className="space-y-1">
+                      <div className="text-xs font-semibold text-slate-200">How to extract:</div>
+                      <ul className="space-y-1 text-xs text-slate-300">
+                        {activeModule.howToExtract.map((line, i) => (
+                          <li key={i} className="flex items-start gap-2">
+                            <span className="text-emerald-400 mt-0.5">•</span>
+                            <span>{line}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* SEARCH JUMPER CONSOLE CARD */}
+            <section className="rounded-2xl bg-[#091020]/95 border border-violet-500/25 p-5 space-y-4 shadow-xl">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="font-display text-sm font-bold text-slate-100">
+                  Search Jumper{' '}
+                  <span className="text-amber-300 ml-1">{activeModule.name}</span>
+                </h2>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleGenerateRandomTokens}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#11192e] border border-slate-700/80 hover:border-slate-500 text-[11px] font-medium text-slate-200 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Fill Sample ID</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowCryptoPanel((p) => !p)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                      showCryptoPanel
+                        ? 'bg-violet-500/20 border-violet-500/40 text-violet-200'
+                        : 'bg-[#11192e] border-slate-700/80 text-slate-200 hover:border-slate-500'
+                    }`}
+                  >
+                    <KeyRound className="w-3.5 h-3.5 text-violet-400" />
+                    <span>Crypto Hash Signer</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={probingLive}
+                    onClick={() => handleInspectLiveUrl()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-sky-500/15 border border-sky-500/35 hover:bg-sky-500/25 text-[11px] font-medium text-sky-200 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${probingLive ? 'animate-spin' : ''}`} />
+                    <span>{probingLive ? 'Probing...' : 'Inspect Live URL'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => recordHistoryEntry(liveProbeResult?.httpStatus)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700 hover:border-slate-500 text-[11px] font-medium text-slate-200 cursor-pointer"
+                  >
+                    <Clock className="w-3.5 h-3.5 text-slate-400" />
+                    <span>Save to History</span>
+                  </button>
+                  {jumperSearchInput && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setJumperSearchInput('');
+                        setManualFieldValues({});
+                        setLiveProbeResult(null);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-[11px] text-slate-300 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Search / Paste Study URL Box */}
+              <div className="relative">
+                <Search className="w-4 h-4 text-amber-400/80 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={jumperSearchInput}
+                  onChange={(e) => handleJumperInputChange(e.target.value)}
+                  placeholder={activeModule.searchPlaceholder}
+                  className="w-full pl-11 pr-4 py-3 rounded-xl bg-[#071124] border border-violet-500/30 text-sm font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+                />
+              </div>
+
+              {/* Rust / Emerald Validation Banner */}
+              <div
+                className={`rounded-xl border px-4 py-3 text-xs font-mono flex flex-wrap items-center justify-between gap-2 ${
+                  extraction.ready
+                    ? 'bg-[#09241e] border-emerald-500/40 text-emerald-100'
+                    : 'bg-[#2b1714] border-[#6b3428] text-amber-100'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {extraction.ready ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                  )}
+                  <span className="font-semibold break-all">{extraction.bannerText}</span>
+                </div>
+                <span className="text-[11px] opacity-80">
+                  {extraction.ready
+                    ? `${Object.keys(extraction.extractedParams).length} parameter(s) resolved`
+                    : 'Paste URL above or enter token fields below'}
+                </span>
+              </div>
+
+              {/* Optional Crypto Signature Panel */}
+              {showCryptoPanel && (
+                <div className="rounded-xl bg-[#0b1224] border border-violet-500/30 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-violet-200 flex items-center gap-2">
+                      <KeyRound className="w-3.5 h-3.5 text-violet-400" />
+                      Server-Side Hash &amp; Signature Generator
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-400">
+                      Target field: {activeModule.signatureFieldKey || 'hash'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <select
+                      value={cryptoAlgo}
+                      onChange={(e) => setCryptoAlgo(e.target.value as FaulCryptoAlgorithm)}
+                      className="px-3 py-2 rounded-lg bg-[#070d1c] border border-slate-800 text-xs font-mono text-slate-200"
+                    >
+                      <option value="hmac-sha256">HMAC-SHA256 (Spectrum / Cint V2)</option>
+                      <option value="md5">MD5 (Cint / CPX secure_hash)</option>
+                      <option value="sha1">SHA-1 (Prodege / BitLabs)</option>
+                      <option value="sha256">SHA-256 Digest</option>
+                    </select>
+                    <input
+                      type="text"
+                      value={cryptoSecret}
+                      onChange={(e) => setCryptoSecret(e.target.value)}
+                      placeholder="Secret key / salt (optional)..."
+                      className="px-3 py-2 rounded-lg bg-[#070d1c] border border-slate-800 text-xs font-mono text-slate-100 placeholder:text-slate-600"
+                    />
+                    <button
+                      type="button"
+                      disabled={computingCrypto}
+                      onClick={handleComputeSignature}
+                      className="px-3 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {computingCrypto ? 'Signing...' : 'Compute & Apply Hash'}
+                    </button>
+                  </div>
+                  {cryptoResult && (
+                    <div className="px-3 py-2 rounded bg-[#050914] border border-slate-800 font-mono text-[11px] text-emerald-300 break-all">
+                      Computed {cryptoAlgo.toUpperCase()}: {cryptoResult}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Manual / Extracted Parameter Fields Grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+                {activeModule.fields.map((field) => {
+                  const val =
+                    manualFieldValues[field.key] !== undefined
+                      ? manualFieldValues[field.key]
+                      : extraction.extractedParams[field.key] || '';
+                  return (
+                    <div key={field.key} className="space-y-1">
+                      <label className="block font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                        {field.label}
+                        {field.required && <span className="text-amber-400 ml-1">*</span>}
+                      </label>
+                      <input
+                        type="text"
+                        value={val}
+                        onChange={(e) =>
+                          setManualFieldValues((prev) => ({
+                            ...prev,
+                            [field.key]: e.target.value,
+                          }))
+                        }
+                        placeholder={field.placeholder}
+                        className="w-full px-3 py-2 rounded-lg bg-[#0b1326] border border-slate-800 text-xs font-mono text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-violet-400"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Custom Extra Query Parameters Editor */}
+              <div className="rounded-xl bg-[#070d1c] border border-slate-800/80 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                    Additional Query Overrides (mid, sid, subid, lang, custom)
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={newParamKey}
+                      onChange={(e) => setNewParamKey(e.target.value)}
+                      placeholder="key (e.g. mid)"
+                      className="w-28 px-2.5 py-1 rounded bg-[#0b1326] border border-slate-800 text-[11px] font-mono text-slate-200 placeholder:text-slate-600"
+                    />
+                    <input
+                      type="text"
+                      value={newParamVal}
+                      onChange={(e) => setNewParamVal(e.target.value)}
+                      placeholder="value (e.g. US)"
+                      className="w-28 px-2.5 py-1 rounded bg-[#0b1326] border border-slate-800 text-[11px] font-mono text-slate-200 placeholder:text-slate-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!newParamKey.trim()) return;
+                        setCustomExtraParams((prev) => [
+                          ...prev.filter((p) => p.key !== newParamKey.trim()),
+                          { key: newParamKey.trim(), value: newParamVal.trim() },
+                        ]);
+                        setNewParamKey('');
+                        setNewParamVal('');
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Add</span>
+                    </button>
+                  </div>
+                </div>
+                {customExtraParams.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {customExtraParams.map((p) => (
+                      <span
+                        key={p.key}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-900 border border-slate-700 font-mono text-[11px] text-sky-300"
+                      >
+                        {p.key}={p.value}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCustomExtraParams((prev) => prev.filter((x) => x.key !== p.key))
+                          }
+                          className="text-slate-500 hover:text-rose-300 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Live Probe Telemetry Result */}
+              {liveProbeResult && (
+                <div className="rounded-xl bg-[#070f1f] border border-slate-800 p-4 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-200 flex items-center gap-2">
+                      <Activity className="w-3.5 h-3.5 text-sky-400" />
+                      Live HTTP Inspection
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded font-mono text-[11px] ${
+                        liveProbeResult.httpStatus >= 200 && liveProbeResult.httpStatus < 400
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-amber-500/20 text-amber-300'
+                      }`}
+                    >
+                      HTTP {liveProbeResult.httpStatus || 'ERR'} · {liveProbeResult.latencyMs}ms
+                    </span>
+                  </div>
+                  {liveProbeResult.error && (
+                    <p className="text-amber-300 font-mono text-[11px]">{liveProbeResult.error}</p>
+                  )}
+                  {liveProbeResult.finalUrl && (
+                    <div className="text-[11px] font-mono text-slate-400 break-all">
+                      Final URL: <span className="text-slate-200">{liveProbeResult.finalUrl}</span>
+                    </div>
+                  )}
+                  {discoveredExitUrls.length > 0 && (
+                    <div className="pt-1 space-y-1">
+                      <div className="text-[10px] font-mono uppercase text-emerald-400">
+                        Discovered Exit URLs in Response:
+                      </div>
+                      {discoveredExitUrls.slice(0, 4).map((u, idx) => (
+                        <div
+                          key={idx}
+                          className="flex items-center justify-between gap-2 bg-slate-900/80 px-2.5 py-1.5 rounded font-mono text-[11px] text-sky-300"
+                        >
+                          <span className="truncate">{u}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(`disc_${idx}`, u)}
+                            className="text-slate-300 hover:text-white shrink-0 cursor-pointer"
+                          >
+                            Copy
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* GENERATED JUMPER COMPLETION / EXIT URLS */}
+              <div className="pt-2 border-t border-slate-800/80 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Zap className="w-4 h-4 text-emerald-400" />
+                    <span className="text-xs font-semibold text-slate-200">
+                      Generated Jumper Exits ({routerTitle} · {activeModule.name})
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="text-[11px] text-slate-400 font-mono">RID Macro:</label>
+                    <select
+                      value={selectedMacro}
+                      onChange={(e) => setSelectedMacro(e.target.value)}
+                      className="px-2.5 py-1 rounded-lg bg-[#0b1326] border border-slate-700 text-xs font-mono text-slate-200 focus:outline-none focus:border-violet-400"
+                    >
+                      <option value="">Keep Resolved Value</option>
+                      {RESPONDENT_MACRO_PRESETS.map((preset) => (
+                        <option key={preset.macro} value={preset.macro}>
+                          {preset.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                  {(
+                    [
+                      {
+                        key: 'complete',
+                        label: 'Complete Exit Jumper',
+                        url: exitUrls.complete,
+                        accent: 'border-emerald-500/30 bg-emerald-500/[0.04]',
+                        badge: 'text-emerald-300',
+                      },
+                      {
+                        key: 'terminate',
+                        label: 'Terminate / Screenout Jumper',
+                        url: exitUrls.terminate,
+                        accent: 'border-amber-500/25 bg-amber-500/[0.03]',
+                        badge: 'text-amber-300',
+                      },
+                      {
+                        key: 'quotafull',
+                        label: 'Quotafull Exit Jumper',
+                        url: exitUrls.quotafull,
+                        accent: 'border-sky-500/25 bg-sky-500/[0.03]',
+                        badge: 'text-sky-300',
+                      },
+                      {
+                        key: 'security',
+                        label: 'Security / Quality Exit',
+                        url: exitUrls.security,
+                        accent: 'border-rose-500/25 bg-rose-500/[0.03]',
+                        badge: 'text-rose-300',
+                      },
+                    ] as const
+                  ).map((item) => {
+                    const dispatch = dispatchState[item.key];
+                    return (
+                      <div
+                        key={item.key}
+                        className={`rounded-xl border p-3.5 space-y-2.5 ${item.accent}`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className={`text-xs font-semibold ${item.badge}`}>
+                            {item.label}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(item.key, item.url)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-900 border border-slate-700 hover:border-slate-500 text-[11px] font-medium text-slate-200 cursor-pointer"
+                            >
+                              {copiedOutcome === item.key ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                  <span>Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  <span>Copy</span>
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={dispatch?.loading}
+                              onClick={() => handleTestDispatch(item.key, item.url)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-violet-500/20 border border-violet-500/40 hover:bg-violet-500/30 text-[11px] font-medium text-violet-200 cursor-pointer disabled:opacity-50"
+                            >
+                              <Send className="w-3 h-3" />
+                              <span>{dispatch?.loading ? 'Testing...' : 'Test Dispatch'}</span>
+                            </button>
+                            <a
+                              href={item.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="p-1.5 rounded-md bg-slate-900 border border-slate-700 hover:border-slate-500 text-slate-300 hover:text-white"
+                              title="Open exit link in new tab"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          </div>
+                        </div>
+
+                        <div className="px-2.5 py-2 rounded-lg bg-[#050914] border border-slate-800/90 font-mono text-[11px] text-slate-200 break-all">
+                          {item.url}
+                        </div>
+
+                        {dispatch && !dispatch.loading && (
+                          <div className="text-[11px] font-mono flex flex-wrap items-center justify-between gap-2 text-slate-400">
+                            <span
+                              className={
+                                dispatch.verified ? 'text-emerald-400' : 'text-amber-300'
+                              }
+                            >
+                              {dispatch.verified ? 'VERIFIED' : 'SIMULATED / CHECK'} · HTTP{' '}
+                              {dispatch.httpStatus || 200} ({dispatch.latencyMs || 0}ms)
+                            </span>
+                            {dispatch.snippet && (
+                              <span className="truncate max-w-[220px]">{dispatch.snippet}</span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+          </div>
+        )}
+      </main>
+
+      {/* BOTTOM FOOTER */}
+      <footer className="mt-auto border-t border-slate-800/80 bg-[#060913]/95 px-4 sm:px-6 py-4">
+        <div className="max-w-[1440px] mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="text-xs text-slate-400">
+            &copy; 2026 <strong className="text-violet-300 font-semibold">FAUL.APP</strong> —{' '}
+            {viewMode === 'modules' ? 'Available Modules' : `${routerTitle} Module`}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-3 text-xs text-slate-400 mr-2">
+              <button
+                type="button"
+                onClick={() => setViewMode('modules')}
+                className="hover:text-white transition-colors cursor-pointer"
+              >
+                &larr; Back to Modules
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveModal('support')}
+                className="hover:text-white transition-colors cursor-pointer"
+              >
+                Support
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveModal('chat')}
+                className="hover:text-white transition-colors cursor-pointer"
+              >
+                Comments ({comments.length})
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveModal('announcements')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#111728] border border-slate-800 hover:border-slate-600 text-xs text-slate-200 cursor-pointer transition-colors"
+              >
+                <Megaphone className="w-3.5 h-3.5 text-slate-400" />
+                <span>Announcements</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveModal('chat')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#111728] border border-slate-800 hover:border-slate-600 text-xs text-slate-200 cursor-pointer transition-colors"
+              >
+                <Users className="w-3.5 h-3.5 text-slate-400" />
+                <span>Chat Group</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveModal('tutorials')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#111728] border border-slate-800 hover:border-slate-600 text-xs text-slate-200 cursor-pointer transition-colors"
+              >
+                <BookOpen className="w-3.5 h-3.5 text-slate-400" />
+                <span>Tutorials</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveModal('support')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#111728] border border-slate-800 hover:border-slate-600 text-xs text-slate-200 cursor-pointer transition-colors"
+              >
+                <Headphones className="w-3.5 h-3.5 text-slate-400" />
+                <span>Support</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </footer>
+
+      {/* UTILITY MODALS */}
+      {activeModal && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl rounded-2xl bg-[#0e1526] border border-slate-700/80 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+              <h3 className="font-display text-sm font-bold text-white capitalize">
+                FAUL.APP ·{' '}
+                {activeModal === 'chat'
+                  ? 'Chat Group & Module Comments'
+                  : activeModal === 'history'
+                  ? 'Jumper History & CSV Export'
+                  : activeModal}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setActiveModal(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                aria-label="Close modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto text-xs text-slate-300">
+              {activeModal === 'history' && (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-slate-400">
+                      {jumperHistory.length} saved jumper verification(s)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={jumperHistory.length === 0}
+                        onClick={handleExportHistoryCsv}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/35 text-emerald-200 hover:bg-emerald-500/30 cursor-pointer disabled:opacity-40"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Export CSV</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={jumperHistory.length === 0}
+                        onClick={() => setJumperHistory([])}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 hover:bg-rose-500/25 cursor-pointer disabled:opacity-40"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Clear</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {jumperHistory.length === 0 ? (
+                    <div className="py-8 text-center text-slate-500 border border-dashed border-slate-800 rounded-xl">
+                      No jumpers recorded yet. Use Inspect Live URL, Test Dispatch, or Save to History.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {jumperHistory.map((h) => (
+                        <div
+                          key={h.id}
+                          className="rounded-xl bg-slate-900/70 border border-slate-800 p-3 space-y-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-white">
+                              {h.routerTitle} ·{' '}
+                              <span className="text-amber-300">{h.moduleName}</span>
+                            </span>
+                            <div className="flex items-center gap-2">
+                              {h.httpStatus ? (
+                                <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono text-[10px]">
+                                  HTTP {h.httpStatus}
+                                </span>
+                              ) : null}
+                              <span className="text-[10px] text-slate-500">
+                                {new Date(h.createdAt).toLocaleString()}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="font-mono text-[11px] text-sky-300 break-all">
+                            {h.completeUrl}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const targetRouter = visibleRouters.find((r) => r.id === h.routerId);
+                                if (targetRouter) {
+                                  setSelectedRouter(targetRouter);
+                                  setSelectedModuleId(h.moduleId);
+                                  setViewMode('workspace');
+                                }
+                                setJumperSearchInput(h.rawInput);
+                                setActiveModal(null);
+                              }}
+                              className="px-2.5 py-1 rounded bg-violet-600/25 border border-violet-500/40 text-violet-200 hover:bg-violet-600/35 cursor-pointer"
+                            >
+                              Reload into Jumper
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(`hist_${h.id}`, h.completeUrl)}
+                              className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                            >
+                              Copy Complete URL
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeModal === 'announcements' && (
+                <div className="space-y-3">
+                  <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-3.5 space-y-1">
+                    <div className="font-semibold text-emerald-300">
+                      All 33+ Router Generators &amp; Crypto Signer Live
+                    </div>
+                    <p className="text-slate-400">
+                      Tailored generator presets are active across CINT, CINT V2, SSI-DKR/DKR2,
+                      Toluna, Samplicio (Notch/CMIX), Spectrum 1 &amp; 2, Prodege, SampleCube, and CPX
+                      with server-side MD5, SHA-1, and HMAC-SHA256 signing.
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-3.5 space-y-1">
+                    <div className="font-semibold text-sky-300">
+                      Bulk RID Simulator &amp; CSV Export
+                    </div>
+                    <p className="text-slate-400">
+                      Stress-test up to 150 callback URLs concurrently inside Studio Tools &rarr; Bulk
+                      RID Simulator &amp; CSV.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {activeModal === 'chat' && (
+                <div className="space-y-4">
+                  <form onSubmit={handleAddComment} className="space-y-2">
+                    <textarea
+                      rows={2}
+                      value={commentDraft}
+                      onChange={(e) => setCommentDraft(e.target.value)}
+                      placeholder={`Leave a note for ${routerTitle} / ${activeModule.name}...`}
+                      className="w-full px-3 py-2 rounded-lg bg-[#070d1c] border border-slate-800 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
+                    />
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        className="px-3.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Post Comment
+                      </button>
+                    </div>
+                  </form>
+
+                  <div className="space-y-2">
+                    {comments.map((c) => (
+                      <div
+                        key={c.id}
+                        className="rounded-lg bg-slate-900/70 border border-slate-800 p-3 space-y-1"
+                      >
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-mono font-semibold text-violet-300">
+                            {c.author} · {c.routerCode}/{c.moduleName}
+                          </span>
+                          <span className="text-slate-500">
+                            {new Date(c.createdAt).toLocaleTimeString()}
+                          </span>
+                        </div>
+                        <p className="text-slate-200">{c.text}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {activeModal === 'tutorials' && (
+                <div className="space-y-3 leading-relaxed">
+                  <p>
+                    <strong className="text-white">1. Choose Router &amp; Module:</strong> Use{' '}
+                    <code className="text-emerald-300">SELECT THE ROUTER</code> and{' '}
+                    <code className="text-emerald-300">SELECT A MODULE</code> at the top left, or
+                    star your favorites inside{' '}
+                    <code className="text-violet-300">AVAILABLE MODULES</code>.
+                  </p>
+                  <p>
+                    <strong className="text-white">2. Extract &amp; Sign Tokens:</strong> Paste a
+                    full study URL or raw token into{' '}
+                    <code className="text-amber-300">Search Jumper</code>. Use{' '}
+                    <code className="text-violet-300">Crypto Hash Signer</code> for MD5/SHA1/HMAC
+                    routers and add any custom query overrides below.
+                  </p>
+                  <p>
+                    <strong className="text-white">3. Inspect &amp; Dispatch:</strong> Click{' '}
+                    <code className="text-sky-300">Inspect Live URL</code> or{' '}
+                    <code className="text-violet-300">Test Dispatch</code> to verify live HTTP
+                    responses and log results to your History &amp; CSV export.
+                  </p>
+                </div>
+              )}
+
+              {activeModal === 'support' && (
+                <div className="space-y-3">
+                  <p className="text-slate-300">
+                    Open Studio tools to run bulk RID callback simulations, edit surveys, or inspect
+                    saved router connections:
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveModal(null);
+                        onSwitchWorkspaceTab('jumpers', 'bulk_dispatch');
+                      }}
+                      className="px-3 py-2.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-slate-500 text-left text-xs text-white cursor-pointer"
+                    >
+                      Open Bulk RID Simulator
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveModal(null);
+                        onSwitchWorkspaceTab('sources');
+                      }}
+                      className="px-3 py-2.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-slate-500 text-left text-xs text-white cursor-pointer"
+                    >
+                      Manage Saved Data Sources
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {activeModal === 'settings' && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between py-2 border-b border-slate-800">
+                    <span>Active Account</span>
+                    <span className="font-mono text-slate-200">{user.email}</span>
+                  </div>
+
+                  <div className="flex items-center justify-between py-2 border-b border-slate-800">
+                    <span>Default Startup View</span>
+                    <select
+                      value={defaultStartView}
+                      onChange={(e) => {
+                        const v = e.target.value === 'modules' ? 'modules' : 'workspace';
+                        setDefaultStartView(v);
+                        try {
+                          localStorage.setItem('faul_default_view_v1', v);
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded bg-slate-900 border border-slate-700 text-xs text-slate-200"
+                    >
+                      <option value="workspace">Active Router Workspace</option>
+                      <option value="modules">Available Modules Grid</option>
+                    </select>
+                  </div>
+
+                  <div className="flex items-center justify-between py-2 border-b border-slate-800">
+                    <span>Auto-Inspect Pasted https:// URLs</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !autoInspectUrls;
+                        setAutoInspectUrls(next);
+                        try {
+                          localStorage.setItem('faul_auto_inspect_v1', String(next));
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      className={`px-3 py-1 rounded text-xs font-semibold cursor-pointer ${
+                        autoInspectUrls
+                          ? 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-300'
+                          : 'bg-slate-800 border border-slate-700 text-slate-400'
+                      }`}
+                    >
+                      {autoInspectUrls ? 'Enabled' : 'Manual'}
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between py-2 border-b border-slate-800">
+                    <span>Default RID Macro</span>
+                    <select
+                      value={selectedMacro}
+                      onChange={(e) => {
+                        setSelectedMacro(e.target.value);
+                        try {
+                          localStorage.setItem('faul_default_macro_v1', e.target.value);
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded bg-slate-900 border border-slate-700 text-xs text-slate-200"
+                    >
+                      <option value="">None (Resolved Value)</option>
+                      {RESPONDENT_MACRO_PRESETS.map((p) => (
+                        <option key={p.macro} value={p.macro}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-2">
+                    <span>Clear Recent Badge &amp; Jumper History</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRecentRouterId('baul_cint');
+                        setJumperHistory([]);
+                        try {
+                          localStorage.removeItem('faul_recent_router_v1');
+                          localStorage.removeItem('faul_jumper_history_v1');
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

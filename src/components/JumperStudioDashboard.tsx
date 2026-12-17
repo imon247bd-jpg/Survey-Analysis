@@ -25,7 +25,11 @@ import {
   type ProviderType,
   type UserRole,
 } from '../types/survey';
-import type { BaulModuleEndpoint, BaulRouterItem } from '../types/jumper';
+import type {
+  BaulModuleEndpoint,
+  BaulRouterItem,
+  RouterCapabilityMode,
+} from '../types/jumper';
 import {
   BAUL_ROUTER_MODULES,
   BAUL_SIS2_ENDPOINTS,
@@ -36,6 +40,7 @@ import {
   resolveOutcomeRedirectUrl,
   triggerCsvDownload,
 } from '../lib/urlRouter';
+import { AvailableModulesGrid, RouterDropdownSelect } from './RouterModuleLauncher';
 
 export type JumperStudioMode = 'builder' | 'finder' | 'generator' | 'checker';
 
@@ -214,6 +219,15 @@ export function JumperStudioDashboard({
   }, [visibleRouters]);
 
   const [activeMode, setActiveMode] = useState<JumperStudioMode>(initialMode);
+  const [showModulesLauncher, setShowModulesLauncher] = useState<boolean>(true);
+  const [recentRouterId, setRecentRouterId] = useState<string>(() => {
+    try {
+      return localStorage.getItem('surveysource_recent_router_v1') || 'baul_spectrum';
+    } catch {
+      return 'baul_spectrum';
+    }
+  });
+
   useEffect(() => {
     setActiveMode(initialMode);
   }, [initialMode]);
@@ -1063,7 +1077,29 @@ export function JumperStudioDashboard({
     }
   };
 
+  const recordRecentRouter = (routerId: string) => {
+    setRecentRouterId(routerId);
+    try {
+      localStorage.setItem('surveysource_recent_router_v1', routerId);
+    } catch {
+      // Ignore storage quota issues
+    }
+  };
+
+  useEffect(() => {
+    if (!initialRouterId) return;
+    const hit = visibleRouters.find((r) => r.id === initialRouterId);
+    if (!hit) return;
+    selectRouterForBuilder(hit);
+    setGenRouterId(hit.id);
+    setCheckerProvider(scrubWhiteLabel(hit.provider, isAdmin));
+    setCheckerRouterId(hit.id);
+    recordRecentRouter(hit.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialRouterId]);
+
   const openRouterInStudioMode = (router: BaulRouterItem, targetMode: JumperStudioMode) => {
+    recordRecentRouter(router.id);
     if (targetMode === 'builder') {
       selectRouterForBuilder(router);
     } else if (targetMode === 'generator') {
@@ -1076,6 +1112,51 @@ export function JumperStudioDashboard({
       setCheckerError(null);
     }
     setActiveMode(targetMode);
+  };
+
+  const handleLaunchRouterModule = (router: BaulRouterItem, capMode?: RouterCapabilityMode) => {
+    recordRecentRouter(router.id);
+    const shortName = scrubWhiteLabel(router.shortLabel || router.name.split(' - ')[0], isAdmin);
+    if (capMode === 'Generator') {
+      setGenRouterId(router.id);
+      setActiveMode('generator');
+      showTempNotice(true, `Opened ${shortName} in Generator mode.`);
+      return;
+    }
+
+    // Hostname / Basic / High / Sname / direct card click -> open in Builder + sync Checker/Generator
+    selectRouterForBuilder(router);
+    setGenRouterId(router.id);
+    setCheckerProvider(scrubWhiteLabel(router.provider, isAdmin));
+    setCheckerRouterId(router.id);
+
+    if (capMode === 'High') {
+      setHashPreviewSalt('high_security_key');
+      const pidVal = router.inputs[0]?.example || 'STUDY-101';
+      const psidVal = router.inputs[1]?.example || 'resp_101';
+      void computeSha256Hex(`high_security_key|${pidVal}|${psidVal}`).then((hex) => {
+        const shortHex = hex.slice(0, 16);
+        setHashPreviewOutput(shortHex);
+        const hashKey = router.inputs.find((i) =>
+          ['hash', 'sig', 'signature', 'secure_hash', 'val', 'k2'].includes(i.param.toLowerCase())
+        )?.param;
+        if (hashKey) {
+          setParamValues((prev) => ({ ...prev, [hashKey]: shortHex }));
+        }
+      });
+    }
+
+    if (capMode === 'Hostname' && isAdmin && router.baulModuleUrl) {
+      setUseAdminModuleEndpoint(true);
+    } else if (capMode === 'Basic') {
+      setUseAdminModuleEndpoint(false);
+    }
+
+    setActiveMode(activeMode === 'checker' && !capMode ? 'checker' : 'builder');
+    showTempNotice(
+      true,
+      `Selected ${shortName}${capMode ? ` (${capMode} mode)` : ''}.`
+    );
   };
 
   return (
@@ -1228,7 +1309,53 @@ export function JumperStudioDashboard({
             <span>Check Provider, Router, Module & Methods</span>
           </button>
         </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <RouterDropdownSelect
+            routers={visibleRouters}
+            selectedRouterId={
+              activeMode === 'generator'
+                ? genRouter.id
+                : activeMode === 'checker'
+                ? checkerRouter.id
+                : activeRouter.id
+            }
+            isAdmin={isAdmin}
+            onSelectRouter={(router) => handleLaunchRouterModule(router)}
+            buttonLabel="Select the router"
+            align="right"
+          />
+          <button
+            type="button"
+            onClick={() => setShowModulesLauncher((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              showModulesLauncher
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>{showModulesLauncher ? 'Hide Modules Grid' : 'Available Modules'}</span>
+          </button>
+        </div>
       </div>
+
+      {showModulesLauncher && (
+        <AvailableModulesGrid
+          routers={visibleRouters}
+          selectedRouterId={
+            activeMode === 'generator'
+              ? genRouter.id
+              : activeMode === 'checker'
+              ? checkerRouter.id
+              : activeRouter.id
+          }
+          isAdmin={isAdmin}
+          recentRouterId={recentRouterId}
+          onSelectModule={handleLaunchRouterModule}
+          title="Available Modules"
+        />
+      )}
 
       {/* ===================================================================== */}
       {/* MODE 1: INTERACTIVE JUMPER BUILDER                                    */}

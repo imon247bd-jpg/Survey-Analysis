@@ -1,10 +1,16 @@
+export type RouterCapabilityMode = 'Hostname' | 'Generator' | 'Basic' | 'High' | 'Sname';
+
 export interface BaulRouterItem {
   id: string;
   name: string;
+  routerCode?: string;
+  shortLabel?: string;
   provider: string;
   category: 'Marketplace' | 'Exchange' | 'API Router' | 'Panel Network' | 'Survey Platform' | 'Core Hub';
   baseUrl: string;
   baulModuleUrl?: string;
+  relativeModulePath?: string;
+  moduleModes?: RouterCapabilityMode[];
   description: string;
   status: 'operational' | 'updated';
   // Input parameters & formats

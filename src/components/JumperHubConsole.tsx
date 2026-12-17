@@ -40,7 +40,11 @@ import {
   type SurveyDoc,
   type UserRole,
 } from '../types/survey';
-import type { BaulModuleEndpoint, BaulRouterItem } from '../types/jumper';
+import type {
+  BaulModuleEndpoint,
+  BaulRouterItem,
+  RouterCapabilityMode,
+} from '../types/jumper';
 import {
   BAUL_JUMPER_TIPS,
   BAUL_ROUTER_MODULES,
@@ -70,6 +74,7 @@ import {
 } from '../lib/urlRouter';
 import { JumperSimulationSandbox } from './JumperSimulationSandbox';
 import { RouterAnalyticsTab } from './RouterAnalyticsTab';
+import { AvailableModulesGrid, RouterDropdownSelect } from './RouterModuleLauncher';
 
 type ImportSourcePayload = {
   name: string;
@@ -325,6 +330,7 @@ interface JumperHubConsoleProps {
   }>;
   onCopyLink: (url: string) => void;
   onOpenSurvey?: (surveyId: string) => void;
+  onOpenInStudio?: (routerId: string, mode: 'builder' | 'generator' | 'checker') => void;
   onRefreshWorkspace?: () => Promise<void> | void;
 }
 
@@ -340,6 +346,7 @@ export function JumperHubConsole({
   onImportProviderSurveys,
   onCopyLink,
   onOpenSurvey,
+  onOpenInStudio,
   onRefreshWorkspace,
 }: JumperHubConsoleProps) {
   const canManageSources = ROLE_DEFINITIONS[userRole]?.canManageDataSources ?? true;
@@ -349,6 +356,13 @@ export function JumperHubConsole({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [activeTab, setActiveTab] = useState<JumperHubTab>(initialTab);
+  const [recentRouterId, setRecentRouterId] = useState<string>(() => {
+    try {
+      return localStorage.getItem('surveysource_recent_router_v1') || 'baul_spectrum';
+    } catch {
+      return 'baul_spectrum';
+    }
+  });
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -407,6 +421,26 @@ export function JumperHubConsole({
   const [selectedRouter, setSelectedRouter] = useState<BaulRouterItem>(
     () => visibleRouters[0] || BAUL_ROUTER_MODULES[1]
   );
+
+  const handleHubModuleSelect = (router: BaulRouterItem, capMode?: RouterCapabilityMode) => {
+    setSelectedRouter(router);
+    setE2eCatalogId(router.id);
+    setRecentRouterId(router.id);
+    try {
+      localStorage.setItem('surveysource_recent_router_v1', router.id);
+    } catch {
+      // ignore
+    }
+    if (capMode && onOpenInStudio) {
+      onOpenInStudio(router.id, capMode === 'Generator' ? 'generator' : 'builder');
+      return;
+    }
+    if (capMode === 'Generator') {
+      setActiveTab('generator');
+    } else if (activeTab !== 'all' && activeTab !== 'routers') {
+      setActiveTab('routers');
+    }
+  };
   const [importingId, setImportingId] = useState<string | null>(null);
   const [importedIds, setImportedIds] = useState<Set<string>>(new Set());
   const [batchImporting, setBatchImporting] = useState(false);
@@ -2316,6 +2350,15 @@ export function JumperHubConsole({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <RouterDropdownSelect
+            routers={visibleRouters}
+            selectedRouterId={selectedRouter.id}
+            isAdmin={isAdmin}
+            onSelectRouter={(router) => handleHubModuleSelect(router)}
+            buttonLabel="Select the router"
+            align="left"
+          />
+
           <select
             value={selectedCategory}
             onChange={(e) => setSelectedCategory(e.target.value)}
@@ -3622,6 +3665,15 @@ export function JumperHubConsole({
       {/* SECTION 3: ROUTER CATALOG & SPECIFICATIONS */}
       {(activeTab === 'all' || activeTab === 'routers') && (
         <div className="space-y-4 pt-4 border-t border-slate-200">
+          <AvailableModulesGrid
+            routers={visibleRouters}
+            selectedRouterId={selectedRouter.id}
+            isAdmin={isAdmin}
+            recentRouterId={recentRouterId}
+            onSelectModule={handleHubModuleSelect}
+            title="Available Modules"
+          />
+
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
               <Layers className="w-4 h-4 text-slate-800" />

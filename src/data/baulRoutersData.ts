@@ -5,10 +5,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_inicio',
     name: 'INICIO - Menu Principal Core Router',
+    routerCode: 'INICIO',
+    shortLabel: 'INICIO',
     provider: 'Baul Core',
     category: 'Core Hub',
     baseUrl: 'https://www.baul.app/sis2/menuprincipal/modulo.php',
     baulModuleUrl: 'https://www.baul.app/sis2/menuprincipal/modulo.php',
+    relativeModulePath: '../menuprincipal/modulo.php',
+    moduleModes: ['Hostname'],
     description: 'Central orchestrator and main menu module of Baul.app sis2. Coordinates cross-router sessions, live packet metrics, and supplier routing allocations.',
     status: 'operational',
     inputs: [
@@ -40,10 +44,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_cint',
     name: 'CINT - Global Exchange & Engage API',
+    routerCode: 'CINT',
+    shortLabel: 'CINT',
     provider: 'Cint',
     category: 'Exchange',
     baseUrl: 'https://s.cint.com/Survey/Start',
     baulModuleUrl: 'https://www.baul.app/sis2/cint/modulo.php',
+    relativeModulePath: '../cint/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'Cint global exchange programmatic routing module with real-time dynamic pricing, automated quota balance, and MD5 HMAC hash signature verification.',
     status: 'operational',
     inputs: [
@@ -77,14 +85,59 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
     ],
   },
 
-  // 3. Enrutadores Adicionales
+  // 2B. CINT V2
+  {
+    id: 'baul_cint_v2',
+    name: 'CINT V2 - Lucid / Cint Programmatic Generator',
+    routerCode: 'CINT V2',
+    shortLabel: 'CINT V2',
+    provider: 'Cint',
+    category: 'Exchange',
+    baseUrl: 'https://s.cint.com/v2/Survey/Start',
+    baulModuleUrl: 'https://www.baul.app/sis2/cint2/modulo.php',
+    relativeModulePath: '../cint2/modulo.php',
+    moduleModes: ['Generator'],
+    description: 'Cint V2 Exchange Generator module for high-throughput survey entry links, project token mapping, and automated completion status exits.',
+    status: 'updated',
+    inputs: [
+      { param: 'pid', description: 'Cint V2 Project ID / Study Hash', required: true, role: 'Project / Survey ID', example: 'CNT2-9104' },
+      { param: 'psid', description: 'Respondent Session Token', required: true, role: 'Respondent ID', example: 'cint2_r_4401' },
+      { param: 'mid', description: 'Market Locale Code', required: false, role: 'Market / Language', example: 'US_EN' },
+      { param: 'sig', description: 'HMAC-SHA256 Session Signature', required: false, role: 'Checksum / Hash', example: 'c2_sig_88a1' },
+    ],
+    outputs: [
+      { outcome: 'Complete', codeName: 'status=complete', urlTemplate: 'https://s.cint.com/v2/Survey/Complete?psid={psid}&status=complete', description: 'Cint V2 survey completion' },
+      { outcome: 'Terminate / Screenout', codeName: 'status=terminate', urlTemplate: 'https://s.cint.com/v2/Survey/Terminate?psid={psid}&status=terminate', description: 'Cint V2 screenout exit' },
+      { outcome: 'Quotafull', codeName: 'status=quotafull', urlTemplate: 'https://s.cint.com/v2/Survey/QuotaFull?psid={psid}&status=quotafull', description: 'Cint V2 target quota filled' },
+    ],
+    methods: [
+      { name: 'Cint V2 Generator Signing', type: 'Hashing', details: 'Generates deterministic psid & HMAC-SHA256 session signatures for V2 entry routes.' },
+    ],
+    tokens: [
+      { token: '{psid}', mapsTo: 'Cint V2 Session Token', syntax: '{psid}', example: 'cint2_r_4401' },
+      { token: '{pid}', mapsTo: 'Project ID', syntax: '{pid}', example: 'CNT2-9104' },
+    ],
+    tips: [
+      'Use CINT V2 Generator mode when testing batch completion redirects across Cint Engage and Lucid Exchange studies.',
+    ],
+    references: [
+      { title: 'Cint Developer Portal', url: 'https://developer.cint.com/' },
+      { title: 'Baul.app Cint V2 Module', url: 'https://www.baul.app/sis2/cint2/modulo.php' },
+    ],
+  },
+
+  // 3. Enrutadores Adicionales (CINT3)
   {
     id: 'baul_enrutadores_adicionales',
     name: 'Enrutadores Adicionales - Auxiliary & Custom Router Hub',
+    routerCode: 'CINT3',
+    shortLabel: 'Enrutadores Adicionales',
     provider: 'Baul Core',
     category: 'Core Hub',
-    baseUrl: 'https://www.baul.app/sis2/adicionales/modulo.php',
-    baulModuleUrl: 'https://www.baul.app/sis2/adicionales/modulo.php',
+    baseUrl: 'https://www.baul.app/sis2/cint3/modulo.php',
+    baulModuleUrl: 'https://www.baul.app/sis2/cint3/modulo.php',
+    relativeModulePath: '../cint3/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'Auxiliary routing engine for custom partner endpoints, private sample exchanges, and proprietary panel feeds.',
     status: 'operational',
     inputs: [
@@ -114,10 +167,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_ssi_dkr',
     name: 'SSI- DKR - Dynata Research Now Router (Datacenter 1)',
+    routerCode: 'DKR',
+    shortLabel: 'SSI - DKR',
     provider: 'Dynata / SSI',
     category: 'Panel Network',
     baseUrl: 'https://dkr1.ssisurveys.com/jrouter/start',
-    baulModuleUrl: 'https://www.baul.app/sis2/ssi-dkr/modulo.php',
+    baulModuleUrl: 'https://www.baul.app/sis2/dkr/modulo.php',
+    relativeModulePath: '../dkr/modulo.php',
+    moduleModes: ['Basic', 'High', 'Generator'],
     description: 'Dynata global consumer and B2B sampling router hosted on Primary Datacenter 1 (North America) with rst return status handshake and digital fingerprinting.',
     status: 'operational',
     inputs: [
@@ -153,10 +210,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_ssi_dkr2',
     name: 'SSI- DKR2 - Dynata Research Now Router (Datacenter 2)',
+    routerCode: 'DKR2',
+    shortLabel: 'SSI - DKR2',
     provider: 'Dynata / SSI',
     category: 'Panel Network',
     baseUrl: 'https://dkr2.ssisurveys.com/jrouter/start',
-    baulModuleUrl: 'https://www.baul.app/sis2/ssi-dkr2/modulo.php',
+    baulModuleUrl: 'https://www.baul.app/sis2/dkr2/modulo.php',
+    relativeModulePath: '../dkr2/modulo.php',
+    moduleModes: ['Basic', 'High', 'Generator'],
     description: 'Dynata secondary international datacenter router (EMEA, APAC, and LATAM) with low-latency European edge caching.',
     status: 'operational',
     inputs: [
@@ -188,10 +249,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_toluna',
     name: 'TOLUNA - QuickSurveys & Enterprise Router',
+    routerCode: 'TOLUNA',
+    shortLabel: 'TOLUNA',
     provider: 'Toluna',
     category: 'Panel Network',
     baseUrl: 'https://ups.surveyrouter.com/traffic/trafficrouter.aspx',
     baulModuleUrl: 'https://www.baul.app/sis2/toluna/modulo.php',
+    relativeModulePath: '../toluna/modulo.php',
+    moduleModes: ['Sname', 'Generator'],
     description: 'Toluna automated respondent router integrating global panel communities with dynamic quota allocation and status=1/2/3 exit mapping.',
     status: 'operational',
     inputs: [
@@ -223,10 +288,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_samplicio',
     name: 'SAMPLICIO - Lucid Marketplace Router',
+    routerCode: 'SAMPLICIO',
+    shortLabel: 'SAMPLICIO',
     provider: 'Samplicio / Lucid',
     category: 'Marketplace',
     baseUrl: 'https://www.samplicio.us/s/ClientCallBack.aspx',
     baulModuleUrl: 'https://www.baul.app/sis2/samplicio/modulo.php',
+    relativeModulePath: '../samplicio/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'The core programmatic exchange router for Lucid / Cint Marketplace with RIS return status mapping and encrypted RID respondent tracking.',
     status: 'operational',
     inputs: [
@@ -268,10 +337,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_spectrum',
     name: 'SPECTRUM - PureSpectrum Marketplace Router 1',
+    routerCode: 'SPECTRUM',
+    shortLabel: 'SPECTRUM',
     provider: 'PureSpectrum',
     category: 'Marketplace',
     baseUrl: 'https://spectrumsurveys.com/start',
     baulModuleUrl: 'https://www.baul.app/sis2/spectrum/modulo.php',
+    relativeModulePath: '../spectrum/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'PureSpectrum real-time programmatic buyer/supplier sample routing platform with PureScore quality scoring and st=21/18/17/19 status code mapping.',
     status: 'operational',
     inputs: [
@@ -308,10 +381,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_spectrum_2',
     name: 'SPECTRUM 2 - PureSpectrum Gateway v2 / Hostname Router',
+    routerCode: 'SPECTRUM2',
+    shortLabel: 'SPECTRUM 2',
     provider: 'PureSpectrum',
     category: 'Marketplace',
     baseUrl: 'https://spectrumsurveys.com/v2/start',
     baulModuleUrl: 'https://www.baul.app/sis2/spectrum2/modulo.php',
+    relativeModulePath: '../spectrum2/modulo.php',
+    moduleModes: ['Generator'],
     description: 'PureSpectrum Gateway v2 & Qualtrics EU V1 hostname routing mesh supporting RISN / RVSID respondent tracking, 12-digit transaction_id reconciliation, and HASH / K2 validation.',
     status: 'operational',
     inputs: [
@@ -349,10 +426,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_research_today',
     name: 'RESEARCH TODAY - Panel Sampling Router',
+    routerCode: 'RESEARCHTODAY',
+    shortLabel: 'RESEARCH TODAY',
     provider: 'Research Today',
     category: 'Panel Network',
     baseUrl: 'https://surveys.researchtoday.com/route',
     baulModuleUrl: 'https://www.baul.app/sis2/researchtoday/modulo.php',
+    relativeModulePath: '../researchtoday/modulo.php',
+    moduleModes: ['Generator'],
     description: 'Research Today multi-country panel router with demographic quota pre-qualification and automated respondent screening.',
     status: 'operational',
     inputs: [
@@ -383,10 +464,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_prodege',
     name: 'PRODEGE - Prodege MR / Swagbucks Router',
+    routerCode: 'PRODEGE',
+    shortLabel: 'PRODEGE',
     provider: 'Prodege MR',
     category: 'Exchange',
     baseUrl: 'https://api.prodege.com/surveys/v1/start',
     baulModuleUrl: 'https://www.baul.app/sis2/prodege/modulo.php',
+    relativeModulePath: '../prodege/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'Prodege Market Research programmatic router serving millions of qualified respondents from Swagbucks, MyPoints, and Upromise networks.',
     status: 'operational',
     inputs: [
@@ -418,10 +503,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_samplecube',
     name: 'SAMPLECUBE - Automated Sample Router',
+    routerCode: 'SAMPLECUBE',
+    shortLabel: 'SAMPLECUBE',
     provider: 'SampleCube',
     category: 'Exchange',
     baseUrl: 'https://router.samplecube.com/sample/start',
     baulModuleUrl: 'https://www.baul.app/sis2/samplecube/modulo.php',
+    relativeModulePath: '../samplecube/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'SampleCube automated routing platform matching panel respondents with active market research studies through real-time API bidding.',
     status: 'operational',
     inputs: [
@@ -452,10 +541,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_opinion_network',
     name: 'OPINION NETWORK - Traffic & Routing Engine',
+    routerCode: 'OPINION NETWORK',
+    shortLabel: 'OPINION NETWORK',
     provider: 'Opinion Network',
     category: 'Panel Network',
     baseUrl: 'https://traffic.opinionnetwork.com/go',
-    baulModuleUrl: 'https://www.baul.app/sis2/opinionnetwork/modulo.php',
+    baulModuleUrl: 'https://www.baul.app/sis2/network/modulo.php',
+    relativeModulePath: '../network/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'Opinion Network traffic routing engine for global survey feeds with automated audience demographic stratification.',
     status: 'operational',
     inputs: [
@@ -485,10 +578,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_jumpers_internos',
     name: 'JUMPERS INTERNOS - Internal Jumper Constructor & Test Engine',
+    routerCode: 'INTERNOS',
+    shortLabel: 'JUMPERS INTERNOS',
     provider: 'Baul Core',
     category: 'Core Hub',
-    baseUrl: 'https://www.baul.app/sis2/jumper/modulo.php',
-    baulModuleUrl: 'https://www.baul.app/sis2/jumpers-internos/modulo.php',
+    baseUrl: 'https://www.baul.app/sis2/internos/modulo.php',
+    baulModuleUrl: 'https://www.baul.app/sis2/internos/modulo.php',
+    relativeModulePath: '../internos/modulo.php',
+    moduleModes: ['Hostname'],
     description: 'Internal jumper link constructor, token resolution engine, and live respondent test session launcher with automatic checksum simulation.',
     status: 'operational',
     inputs: [
@@ -519,10 +616,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_edgeapi',
     name: 'EDGEAPI - PureSpectrum Edge Programmatic Gateway',
+    routerCode: 'EDGEAPI',
+    shortLabel: 'EDGEAPI',
     provider: 'EdgeAPI',
     category: 'API Router',
     baseUrl: 'https://edge.api.purespectrum.com/v1/sessions/entry',
     baulModuleUrl: 'https://www.baul.app/sis2/edgeapi/modulo.php',
+    relativeModulePath: '../edgeapi/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'Ultra-low latency programmatic edge router for high-frequency algorithmic sampling feeds and automated respondent dispatching.',
     status: 'operational',
     inputs: [
@@ -552,10 +653,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_paradigsample',
     name: 'PARADIGSAMPLE - Paradigm Sample Router',
+    routerCode: 'PARADIGSAMPLE',
+    shortLabel: 'PARADIGSAMPLE',
     provider: 'Paradigm Sample',
     category: 'Panel Network',
     baseUrl: 'https://surveys.paradigmsample.com/start',
     baulModuleUrl: 'https://www.baul.app/sis2/paradigmsample/modulo.php',
+    relativeModulePath: '../paradigsample/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'Paradigm Sample quality research router specializing in mobile and hard-to-reach consumer demographics.',
     status: 'operational',
     inputs: [
@@ -584,11 +689,15 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   // 17. SAMPLICITY
   {
     id: 'baul_samplicity',
-    name: 'SAMPLICITY - Enterprise Sample Management Router',
+    name: 'SAMPLICITY WISESAMPLE - Enterprise Sample Management Router',
+    routerCode: 'SAMPLICITY',
+    shortLabel: 'SAMPLICITY',
     provider: 'Samplicity',
     category: 'Exchange',
     baseUrl: 'https://router.samplicity.com/sample/route',
     baulModuleUrl: 'https://www.baul.app/sis2/samplicity/modulo.php',
+    relativeModulePath: '../samplicity/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'Samplicity sample exchange router facilitating automated audience blending and multi-channel buyer fulfillment.',
     status: 'operational',
     inputs: [
@@ -618,10 +727,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_wisesample',
     name: 'WISESAMPLE - Global Consumer Panel Router',
+    routerCode: 'WISESAMPLE',
+    shortLabel: 'WISESAMPLE',
     provider: 'WiseSample',
     category: 'Panel Network',
     baseUrl: 'https://route.wisesample.com/survey/entry',
     baulModuleUrl: 'https://www.baul.app/sis2/wisesample/modulo.php',
+    relativeModulePath: '../wisesample/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'WiseSample international audience sampling router connecting specialized niche consumer and B2B panels across 40+ countries.',
     status: 'operational',
     inputs: [
@@ -651,10 +764,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_emi_rs',
     name: 'SURVEY.EMI-RS - EMI Research Solutions Router',
+    routerCode: 'SURVEYEMIRS',
+    shortLabel: 'SURVEY.EMI-RS',
     provider: 'EMI-RS',
     category: 'Exchange',
     baseUrl: 'https://survey.emi-rs.com/start',
-    baulModuleUrl: 'https://www.baul.app/sis2/emi-rs/modulo.php',
+    baulModuleUrl: 'https://www.baul.app/sis2/surveyemirs/modulo.php',
+    relativeModulePath: '../surveyemirs/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'EMI Research Solutions premier sample management router offering intelligent routing and partner reconciliation.',
     status: 'operational',
     inputs: [
@@ -685,10 +802,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_eliteopinio',
     name: 'SURVEYS.ELITEOPINIO - Elite Opinion Survey Router',
+    routerCode: 'SURVEYSELITEOPINIO',
+    shortLabel: 'SURVEYS.ELITEOPINIO',
     provider: 'Elite Opinion',
     category: 'Panel Network',
     baseUrl: 'https://surveys.eliteopinio.com/start',
-    baulModuleUrl: 'https://www.baul.app/sis2/eliteopinio/modulo.php',
+    baulModuleUrl: 'https://www.baul.app/sis2/surveyseliteopinio/modulo.php',
+    relativeModulePath: '../surveyseliteopinio/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'Elite Opinion targeted consumer panel router with fraud detection and instant reward validation.',
     status: 'operational',
     inputs: [
@@ -717,10 +838,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_dashmr',
     name: 'SURVEY.DASHMR - DashMR Sampling Router Engine',
+    routerCode: 'SURVEYDASHMR',
+    shortLabel: 'SURVEYDASHMR',
     provider: 'DashMR',
     category: 'Exchange',
     baseUrl: 'https://survey.dashmr.com/router',
-    baulModuleUrl: 'https://www.baul.app/sis2/dashmr/modulo.php',
+    baulModuleUrl: 'https://www.baul.app/sis2/surveydashmr/modulo.php',
+    relativeModulePath: '../surveydashmr/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'DashMR programmatic routing technology delivering automated multi-source sample balancing and real-time conversion monitoring.',
     status: 'operational',
     inputs: [
@@ -750,10 +875,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_mindsharesurveys',
     name: 'INVITE.MINDSHARESURVEYS - Mindshare Surveys Router',
+    routerCode: 'INVITEMINDSHARESURVEYS',
+    shortLabel: 'INVITE.MINDSHARESURVEYS',
     provider: 'Mindshare Surveys',
     category: 'Panel Network',
     baseUrl: 'https://invite.mindsharesurveys.com/start',
-    baulModuleUrl: 'https://www.baul.app/sis2/mindsharesurveys/modulo.php',
+    baulModuleUrl: 'https://www.baul.app/sis2/invitemindsharesurveys/modulo.php',
+    relativeModulePath: '../invitemindsharesurveys/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'Mindshare research invitation router managing dedicated invite waves and authenticated respondent transitions.',
     status: 'operational',
     inputs: [
@@ -782,10 +911,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_gowebsurveys',
     name: 'GOWEBSURVEYS - Sampling & Traffic Router',
+    routerCode: 'GOWEBSURVEYS',
+    shortLabel: 'GOWEBSURVEYS',
     provider: 'GoWebSurveys',
     category: 'Exchange',
     baseUrl: 'https://gowebsurveys.com/route',
     baulModuleUrl: 'https://www.baul.app/sis2/gowebsurveys/modulo.php',
+    relativeModulePath: '../gowebsurveys/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'GoWebSurveys traffic aggregator routing digital research participants to high-converting surveys.',
     status: 'operational',
     inputs: [
@@ -814,10 +947,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_roirocket',
     name: 'RESEARCH.ROIROCKET - ROI Rocket Research Router',
+    routerCode: 'RESEARCHROIROCKET',
+    shortLabel: 'RESEARCH.ROIROCKET',
     provider: 'ROI Rocket',
     category: 'Panel Network',
     baseUrl: 'https://research.roirocket.com/start',
-    baulModuleUrl: 'https://www.baul.app/sis2/roirocket/modulo.php',
+    baulModuleUrl: 'https://www.baul.app/sis2/researchroirocket/modulo.php',
+    relativeModulePath: '../researchroirocket/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'ROI Rocket performance-based sample router matching verified demographic profiles with premium buyer research.',
     status: 'operational',
     inputs: [
@@ -846,10 +983,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_sayso',
     name: 'SAYSO - SaySo Surveys Router Engine',
+    routerCode: 'SAYSO',
+    shortLabel: 'SAYSO',
     provider: 'SaySo',
     category: 'Panel Network',
     baseUrl: 'https://router.sayso.com/survey/start',
     baulModuleUrl: 'https://www.baul.app/sis2/sayso/modulo.php',
+    relativeModulePath: '../sayso/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'SaySo consumer surveys router empowering real-time engagement and gamified rewards across consumer audiences.',
     status: 'operational',
     inputs: [
@@ -878,10 +1019,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_cpx',
     name: 'CPX - CPX Research Programmatic Router',
+    routerCode: 'CPX',
+    shortLabel: 'CPX',
     provider: 'CPX Research',
     category: 'Exchange',
     baseUrl: 'https://offers.cpx-research.com/index.php',
-    baulModuleUrl: 'https://www.baul.app/sis2/cpx/modulo.php',
+    baulModuleUrl: 'https://www.baul.app/sis2/samplicitycpx/modulo.php',
+    relativeModulePath: '../samplicitycpx/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'CPX Research programmatic survey router with real-time publisher monetization, dynamic subId tracking, and secure webhook postbacks.',
     status: 'operational',
     inputs: [
@@ -913,10 +1058,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_qualtrics',
     name: 'QUALTRICS XM Router',
+    routerCode: 'QUALTRICS',
+    shortLabel: 'QUALTRICS XM',
     provider: 'Qualtrics',
     category: 'Survey Platform',
     baseUrl: 'https://survey.qualtrics.com/jfe/form/SV_router',
     baulModuleUrl: 'https://www.baul.app/sis2/qualtrics/modulo.php',
+    relativeModulePath: '../qualtrics/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'Enterprise Qualtrics XM embedded data router supporting Q_DL link validation, HMAC Q_EED payloads, and custom branch exits.',
     status: 'updated',
     inputs: [
@@ -949,10 +1098,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_dynata_v2',
     name: 'DYNATA V2 (API Gateway)',
+    routerCode: 'DYNATAV2',
+    shortLabel: 'DYNATA V2',
     provider: 'Dynata V2',
     category: 'API Router',
     baseUrl: 'https://router.dynata.com/v2/start',
     baulModuleUrl: 'https://www.baul.app/sis2/dynatav2/modulo.php',
+    relativeModulePath: '../dynatav2/modulo.php',
+    moduleModes: ['Basic', 'High', 'Generator'],
     description: 'Next-generation Dynata Sample Orchestration router utilizing signed val checksums and standardized numeric exit parameters.',
     status: 'updated',
     inputs: [
@@ -983,10 +1136,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_bitlabs',
     name: 'BITLABS Offerwall Router',
+    routerCode: 'BITLABS',
+    shortLabel: 'BITLABS',
     provider: 'BitLabs',
     category: 'Exchange',
     baseUrl: 'https://web.bitlabs.ai/',
     baulModuleUrl: 'https://www.baul.app/sis2/bitlabs/modulo.php',
+    relativeModulePath: '../bitlabs/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'Programmatic survey marketplace and mobile offerwall router using SHA-1/SHA-256 S2S postbacks and uid tracking.',
     status: 'updated',
     inputs: [
@@ -1017,10 +1174,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_theoremreach',
     name: 'THEOREMREACH Router',
+    routerCode: 'THEOREMREACH',
+    shortLabel: 'THEOREMREACH',
     provider: 'TheoremReach',
     category: 'Exchange',
     baseUrl: 'https://theoremreach.com/respondent_entry/direct',
     baulModuleUrl: 'https://www.baul.app/sis2/theoremreach/modulo.php',
+    relativeModulePath: '../theoremreach/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'TheoremReach direct-entry sample exchange router supporting mobile/web disqualification payouts and transaction_id reconciliation.',
     status: 'updated',
     inputs: [
@@ -1049,10 +1210,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_pollfish',
     name: 'POLLFISH Mobile Survey Router',
+    routerCode: 'POLLFISH',
+    shortLabel: 'POLLFISH',
     provider: 'Pollfish',
     category: 'API Router',
     baseUrl: 'https://www.pollfish.com/publisher/survey',
     baulModuleUrl: 'https://www.baul.app/sis2/pollfish/modulo.php',
+    relativeModulePath: '../pollfish/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'Pollfish mobile-first and web programmatic survey router using request_uuid tracking and HMAC-SHA256 signature verification.',
     status: 'updated',
     inputs: [
@@ -1082,10 +1247,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_ipsos',
     name: 'IPSOS Interactive Services',
+    routerCode: 'IPSOS',
+    shortLabel: 'IPSOS',
     provider: 'Ipsos',
     category: 'Panel Network',
     baseUrl: 'https://surveys.ipsosinteractive.com/surveys/',
     baulModuleUrl: 'https://www.baul.app/sis2/ipsos/modulo.php',
+    relativeModulePath: '../ipsos/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'Ipsos Interactive Services global enterprise panel router supporting id/pid tracking and strict locale-coded callbacks.',
     status: 'updated',
     inputs: [
@@ -1115,10 +1284,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_kantar',
     name: 'KANTAR / LIGHTSPEED Router',
+    routerCode: 'KANTAR',
+    shortLabel: 'KANTAR',
     provider: 'Kantar',
     category: 'Panel Network',
     baseUrl: 'https://globaltestmarket.com/survey/start',
     baulModuleUrl: 'https://www.baul.app/sis2/kantar/modulo.php',
+    relativeModulePath: '../kantar/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'Kantar Profiles (Lightspeed / LifePoints) enterprise panel router with id, sid, and security status code reconciliation.',
     status: 'updated',
     inputs: [
@@ -1148,10 +1321,14 @@ export const BAUL_ROUTER_MODULES: BaulRouterItem[] = [
   {
     id: 'baul_innovatemr',
     name: 'INNOVATEMR / POINTCLUB Router',
+    routerCode: 'INNOVATEMR',
+    shortLabel: 'INNOVATEMR',
     provider: 'InnovateMR',
     category: 'Marketplace',
     baseUrl: 'https://router.innovatemr.net/start',
     baulModuleUrl: 'https://www.baul.app/sis2/innovatemr/modulo.php',
+    relativeModulePath: '../innovatemr/modulo.php',
+    moduleModes: ['Hostname', 'Generator'],
     description: 'InnovateMR programmatic marketplace and B2B/consumer panel router with Pegasus fraud screening and status redirects.',
     status: 'updated',
     inputs: [
@@ -1211,6 +1388,21 @@ export const BAUL_SIS2_ENDPOINTS: BaulModuleEndpoint[] = [
     packetsCount: 2940,
     httpStatus: 200,
     trackedParams: ['pid', 'id', 'mid', 'hash'],
+  },
+  {
+    id: 'baul_ep_cint_v2',
+    name: 'CINT V2 Module',
+    provider: 'Cint',
+    modulePath: 'sis2/cint2/modulo.php',
+    fullUrl: 'https://www.baul.app/sis2/cint2/modulo.php',
+    category: 'Exchange',
+    description: 'Cint V2 programmatic exchange generator module with HMAC-SHA256 session signatures.',
+    status: 'connected',
+    latencyMs: 40,
+    lastChecked: new Date().toISOString(),
+    packetsCount: 1840,
+    httpStatus: 200,
+    trackedParams: ['pid', 'psid', 'mid', 'sig'],
   },
   {
     id: 'baul_ep_adicionales',

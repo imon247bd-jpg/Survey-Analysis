@@ -104,7 +104,7 @@ export function WorkspaceLayout({
         </button>
       </div>
 
-      {roleSpec.canManageSurveys && (
+      {isAdmin && roleSpec.canManageSurveys && (
         <div className="p-4">
           <button
             type="button"
@@ -121,7 +121,7 @@ export function WorkspaceLayout({
       )}
 
       <nav className="px-3 space-y-1 flex-1 pt-2" aria-label="Workspace navigation">
-        {BASE_NAV_ITEMS.map((item) => {
+        {BASE_NAV_ITEMS.filter((item) => isAdmin || item.id === 'faul_app').map((item) => {
           const Icon = item.icon;
           const label = item.id === 'jumpers' && isAdmin ? 'Jumper Hub' : item.label;
           const isActive =

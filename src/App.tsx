@@ -77,6 +77,14 @@ function AppWorkspace() {
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('faul_app');
+
+  const isAdmin = userRole === 'admin' || isAdminEmail(user?.email);
+
+  useEffect(() => {
+    if (!isAdmin && activeTab !== 'faul_app') {
+      setActiveTab('faul_app');
+    }
+  }, [isAdmin, activeTab]);
   const [surveys, setSurveys] = useState<SurveyDoc[]>([]);
   const [dataSources, setDataSources] = useState<DataSourceDoc[]>([]);
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
@@ -297,8 +305,6 @@ function AppWorkspace() {
   }, [refreshWorkspace]);
 
   const currentUid = user?.uid || '';
-  const isAdmin =
-    userRole === 'admin' || isAdminEmail(user?.email);
 
   // Real-time bounded Firestore sync across dual synced accounts
   useEffect(() => {

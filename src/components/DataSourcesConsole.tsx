@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Trash2,
   Upload,
+  Server,
   X,
   Zap,
 } from 'lucide-react';
@@ -33,6 +34,7 @@ import {
 } from '../lib/configExporter';
 import { buildTrackedSurveyUrl, parseSurveyUrl } from '../lib/urlRouter';
 import { ApiKeyRotationModal } from './ApiKeyRotationModal';
+import { FtpDeploymentModal } from './FtpDeploymentModal';
 import { BulkActionBar } from './BulkActionBar';
 
 interface DataSourcesConsoleProps {
@@ -167,6 +169,7 @@ export function DataSourcesConsole({
   // Admin Zero-Downtime API Key Rotation Modal
   const [keyRotationOpen, setKeyRotationOpen] = useState(false);
   const [keyRotationSource, setKeyRotationSource] = useState<DataSourceDoc | null>(null);
+  const [ftpModalOpen, setFtpModalOpen] = useState(false);
 
   const isAdmin = isAdminEmail(user?.email) || userRole === 'admin';
   const canManageSources = ROLE_DEFINITIONS[userRole]?.canManageDataSources ?? true;
@@ -604,6 +607,14 @@ export function DataSourcesConsole({
               <span>Rotate API Keys</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setFtpModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-sm font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Server className="w-4 h-4 text-blue-600" />
+            <span>cPanel FTP Deploy</span>
+          </button>
           {canManageSources && (
             <>
               <button

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  Activity,
   AppWindow,
   BarChart3,
   Bell,
@@ -48,12 +49,13 @@ interface WorkspaceLayoutProps {
 }
 
 const BASE_NAV_ITEMS: { id: WorkspaceTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: 'faul_app', label: 'FAUL.APP', icon: AppWindow },
+  { id: 'faul_app', label: 'SurveyDB-01', icon: AppWindow },
   { id: 'surveys', label: 'Surveys', icon: FileSpreadsheet },
   { id: 'sources', label: 'Data Sources', icon: GitBranch },
   { id: 'jumper_studio', label: 'Jumper Studio', icon: SlidersHorizontal },
   { id: 'jumpers', label: 'Router Hub', icon: Zap },
   { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+  { id: 'ratelimits', label: 'Rate Limits & Audits', icon: Activity },
   { id: 'ai_chat', label: 'Gemini AI Chat', icon: Bot },
 ];
 

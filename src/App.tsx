@@ -76,6 +76,7 @@ import { GeminiChatWidget } from './components/GeminiChatWidget';
 import { FaulAppConsole } from './components/FaulAppConsole';
 import { ExportConfigsModal } from './components/ExportConfigsModal';
 import { CloudHostingModal } from './components/CloudHostingModal';
+import { RateLimitAndAuditConsole } from './components/RateLimitAndAuditConsole';
 
 function AppWorkspace() {
   const [authReady, setAuthReady] = useState(false);
@@ -651,8 +652,10 @@ function AppWorkspace() {
       ? 'Workspace / Interactive Jumper Studio'
       : activeTab === 'jumpers'
       ? isAdmin
-        ? 'Workspace / FAUL.APP Jumper & Router Hub'
+        ? 'Workspace / SurveyDB-01 Jumper & Router Hub'
         : 'Workspace / Router Hub & E2E Studio'
+      : activeTab === 'ratelimits'
+      ? 'Workspace / Rate Limits & Chronological Audit Logs'
       : activeTab === 'ai_chat'
       ? 'Workspace / Gemini AI Chat & Search'
       : 'Workspace / Analytics & Export';
@@ -716,6 +719,16 @@ function AppWorkspace() {
           : undefined
       }
     >
+      {activeTab === 'ratelimits' && (
+        <RateLimitAndAuditConsole
+          surveys={surveys}
+          dataSources={dataSources}
+          userEmail={user.email || ''}
+          isAdmin={isAdmin}
+          onCopyText={handleCopyLink}
+        />
+      )}
+
       {activeTab === 'surveys' && (
         <SurveysList
           surveys={surveys}

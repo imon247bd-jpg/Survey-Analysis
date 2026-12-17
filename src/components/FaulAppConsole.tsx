@@ -1539,6 +1539,17 @@ export function FaulAppConsole({
                   type="button"
                   onClick={() => {
                     setWorkspaceMenuOpen(false);
+                    onSwitchWorkspaceTab('ratelimits' as WorkspaceTab);
+                  }}
+                  className="w-full px-3 py-2 text-left text-xs text-amber-300 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
+                >
+                  <span>Rate Limits &amp; Audit Logs</span>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceMenuOpen(false);
                     onSwitchWorkspaceTab('ai_chat');
                   }}
                   className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"

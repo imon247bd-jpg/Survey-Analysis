@@ -1030,6 +1030,18 @@ export function FaulAppConsole({
     setTimeout(() => setSavedNotice(null), 3200);
   };
 
+  const handleInlineUpdateParamValue = (key: string, val: string) => {
+    const fieldKeysLower = new Set(activeModule.fields.map((f) => f.key.toLowerCase()));
+    if (fieldKeysLower.has(key.toLowerCase())) {
+      setManualFieldValues((prev) => ({ ...prev, [key]: val }));
+    } else {
+      setCustomExtraParams((prev) => {
+        const next = prev.filter((p) => p.key.toLowerCase() !== key.toLowerCase());
+        return [...next, { key, value: val }];
+      });
+    }
+  };
+
   // Build live jumper exit URLs
   const exitUrls = useMemo(() => {
     if (isParamsMethodsModuleActive && inlineGeneratorResult) {
@@ -3084,6 +3096,182 @@ export function FaulAppConsole({
                     </div>
                   </div>
 
+                  {/* Dedicated 4-Parameter Automated Directory Cross-Check (survey_id, RISN, transaction_id, tokens) */}
+                  <div className="space-y-2 pt-2 border-t border-slate-800/80">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-mono text-[10px] uppercase tracking-wider text-amber-300 font-bold flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Automated Directory Cross-Check (survey_id · RISN · transaction_id · tokens)</span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = { ...manualFieldValues };
+                            inlineGeneratorResult.missingParamsCrossCheck.forEach((item) => {
+                              if (item.matchedExampleToken) {
+                                next[item.param] = item.matchedExampleToken;
+                              }
+                            });
+                            setManualFieldValues(next);
+                          }}
+                          className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 hover:bg-sky-500/25 text-sky-200 text-[10px] font-mono cursor-pointer"
+                          title="Auto-fill verified directory examples for missing IDs"
+                        >
+                          Auto-Fill Directory Examples
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = { ...manualFieldValues };
+                            inlineGeneratorResult.missingParamsCrossCheck.forEach((item) => {
+                              if (item.recommendedMacro) {
+                                next[item.param] = item.recommendedMacro.macro;
+                              }
+                            });
+                            setManualFieldValues(next);
+                          }}
+                          className="px-2 py-0.5 rounded bg-violet-500/15 border border-violet-500/35 hover:bg-violet-500/25 text-violet-200 text-[10px] font-mono cursor-pointer"
+                          title="Inject recommended macros for missing IDs"
+                        >
+                          Inject Macros
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                      {(['survey_id', 'RISN', 'transaction_id', 'token'] as const).map((targetKey) => {
+                        const item =
+                          inlineGeneratorResult.missingParamsCrossCheck.find(
+                            (c) => c.param.toLowerCase() === targetKey.toLowerCase()
+                          ) || {
+                            param: targetKey,
+                            role:
+                              targetKey === 'survey_id'
+                                ? 'Project / Study ID'
+                                : targetKey === 'RISN'
+                                ? 'Respondent ID'
+                                : targetKey === 'transaction_id'
+                                ? 'Mapping ID'
+                                : 'Gateway Token',
+                            state: 'missing_repaired' as const,
+                            currentValue:
+                              manualFieldValues[targetKey] || extraction.extractedParams[targetKey] || '',
+                            isRequiredByRouter: true,
+                            isRequiredByModule: true,
+                            matchedTips: [`Verify ${targetKey} against active session`],
+                            matchedQuickFlowSteps: [`Extract ${targetKey} from redirect`],
+                            matchedWhatToCheck: [],
+                            matchedExampleToken:
+                              targetKey === 'survey_id'
+                                ? 'SPEC2-9904'
+                                : targetKey === 'RISN'
+                                ? '26900001'
+                                : targetKey === 'transaction_id'
+                                ? '323633826708'
+                                : 'tok_spec2_881a',
+                            exampleUrlSample: '',
+                            recommendedMacro: { label: `${targetKey} Macro`, macro: `{${targetKey}}` },
+                            directoryMatchesCount: 1,
+                            matchedRoutersSummary: 'SurveyDB-01 Core',
+                          };
+
+                        const currentVal =
+                          manualFieldValues[item.param] ??
+                          manualFieldValues[item.param.toLowerCase()] ??
+                          extraction.extractedParams[item.param] ??
+                          extraction.extractedParams[item.param.toLowerCase()] ??
+                          item.currentValue;
+
+                        const isMissing = !currentVal || item.state === 'missing_repaired';
+
+                        return (
+                          <div
+                            key={targetKey}
+                            className={`rounded-lg border p-2.5 space-y-2 flex flex-col justify-between ${
+                              isMissing
+                                ? 'bg-[#0a1224] border-amber-500/40'
+                                : 'bg-[#060e1c] border-slate-800'
+                            }`}
+                          >
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between gap-1 text-[10px] font-mono">
+                                <span className="font-bold text-sky-300">{item.param}</span>
+                                <span
+                                  className={`px-1.5 py-0.2 rounded uppercase ${
+                                    !isMissing
+                                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                      : 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
+                                  }`}
+                                >
+                                  {!isMissing ? 'Present' : 'Missing'}
+                                </span>
+                              </div>
+
+                              <input
+                                type="text"
+                                value={currentVal}
+                                placeholder={`Enter or generate ${item.param}...`}
+                                onChange={(e) => handleInlineUpdateParamValue(item.param, e.target.value)}
+                                className="w-full px-2 py-1 rounded bg-[#040814] border border-slate-700/80 font-mono text-[11px] text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-violet-400"
+                              />
+
+                              {item.matchedTips.length > 0 && (
+                                <p className="text-[10px] text-slate-400 line-clamp-2 leading-tight">
+                                  • {item.matchedTips[0]}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="pt-1.5 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-1 text-[9px] font-mono">
+                              <div className="flex items-center gap-1">
+                                {item.matchedExampleToken && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleInlineUpdateParamValue(item.param, item.matchedExampleToken)}
+                                    className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 cursor-pointer"
+                                    title={`Use example: ${item.matchedExampleToken}`}
+                                  >
+                                    Ex: {item.matchedExampleToken.slice(0, 8)}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleInlineUpdateParamValue(
+                                      item.param,
+                                      item.recommendedMacro?.macro || `{${item.param}}`
+                                    )
+                                  }
+                                  className="px-1.5 py-0.5 rounded bg-violet-600/25 hover:bg-violet-600/40 text-violet-200 border border-violet-500/35 cursor-pointer"
+                                  title={`Inject macro {${item.param}}`}
+                                >
+                                  {`{${item.param}}`}
+                                </button>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openLookIntoBaul({
+                                    query: item.param,
+                                    provider: selectedRouter.provider,
+                                    scope: 'all',
+                                    sourceContextLabel: `Cross-check: ${item.param} (${routerTitle})`,
+                                  })
+                                }
+                                className="p-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 cursor-pointer"
+                                title={`Search ${directoryBrand} directory for ${item.param}`}
+                              >
+                                <Search className="w-2.5 h-2.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   {/* Automated Directory Cross-Check Status Bar */}
                   <div className="rounded-lg bg-[#06111c] border border-emerald-500/25 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                     <div className="space-y-1 min-w-0">
@@ -3205,8 +3393,26 @@ export function FaulAppConsole({
                 </div>
 
                 {!complianceEval.canDispatchComplete && complianceEval.blockReasons.length > 0 && (
-                  <div className="font-mono text-[11px] text-rose-200/95">
-                    {complianceEval.blockReasons.join(' · ')}
+                  <div className="font-mono text-[11px] text-rose-200/95 space-y-1.5">
+                    <div>{complianceEval.blockReasons.join(' · ')}</div>
+                    {complianceEval.missingRequiredTokens.length > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-rose-500/30">
+                        <span className="text-[10px] text-amber-200">
+                          Missing required tokens: <strong className="text-white">{complianceEval.missingRequiredTokens.join(', ')}</strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setParamsMethodsSeedQuery(jumperSearchInput);
+                            setShowParamsMethodsModal(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-violet-600/30 hover:bg-violet-600/50 border border-violet-500/45 text-[11px] text-violet-100 font-semibold cursor-pointer whitespace-nowrap"
+                        >
+                          <Sparkles className="w-3 h-3 text-violet-300" />
+                          <span>Cross-Check Missing in Params &amp; Methods</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
                 {complianceEval.caseWarnings.length > 0 && (
@@ -3232,11 +3438,26 @@ export function FaulAppConsole({
                   )}
                   <span className="font-semibold break-all">{extraction.bannerText}</span>
                 </div>
-                <span className="text-[11px] opacity-80">
-                  {extraction.ready
-                    ? `${Object.keys(extraction.extractedParams).length} parameter(s) resolved`
-                    : 'Paste URL above or enter token fields below'}
-                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-[11px] opacity-80">
+                    {extraction.ready
+                      ? `${Object.keys(extraction.extractedParams).length} parameter(s) resolved`
+                      : 'Paste URL above or enter token fields below'}
+                  </span>
+                  {!extraction.ready && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setParamsMethodsSeedQuery(jumperSearchInput);
+                        setShowParamsMethodsModal(true);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-violet-600/30 hover:bg-violet-600/50 border border-violet-500/40 text-[10px] text-violet-200 font-semibold cursor-pointer"
+                    >
+                      <Sparkles className="w-2.5 h-2.5 text-violet-300" />
+                      <span>Generator &amp; Directory</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Optional Crypto Signature Panel */}

@@ -30,6 +30,7 @@ import {
   extractChecklistView,
   generateValueForParam,
   synthesizeParamsAndMethods,
+  type MissingParamCrossCheck,
 } from '../lib/paramsMethodsGenerator';
 import { sanitizeWhiteLabelText } from '../lib/routerCompliance';
 
@@ -109,9 +110,15 @@ export function ParamsMethodsGeneratorModal({
   const [computedHash, setComputedHash] = useState('');
   const [signingBusy, setSigningBusy] = useState(false);
 
-  const [crossTab, setCrossTab] = useState<'tips_check' | 'flow_example' | 'extract_macros' | 'baul_dir'>(
-    'tips_check'
-  );
+  type CrossTabType =
+    | 'missing_cross_check'
+    | 'tips_check'
+    | 'flow_example'
+    | 'extract_macros'
+    | 'baul_dir';
+
+  const [crossTab, setCrossTab] = useState<CrossTabType>('missing_cross_check');
+  const [missingFilterOnly, setMissingFilterOnly] = useState(true);
   const [autoCrossCheck, setAutoCrossCheck] = useState(true);
   const [liveCrossChecking, setLiveCrossChecking] = useState(false);
   const [liveBaulStatus, setLiveBaulStatus] = useState<{
@@ -802,16 +809,23 @@ export function ParamsMethodsGeneratorModal({
                 {generated.entries.map((entry) => (
                   <div
                     key={entry.key}
-                    className="rounded-lg bg-[#060a15] border border-slate-800/90 p-2 space-y-1"
+                    className={`rounded-lg p-2 space-y-1.5 transition-colors ${
+                      entry.state === 'missing_repaired'
+                        ? 'bg-[#0a1224] border border-amber-500/40'
+                        : 'bg-[#060a15] border border-slate-800/90'
+                    }`}
                   >
                     <div className="flex items-center justify-between gap-1 text-[10px] font-mono">
-                      <span className="font-bold text-sky-300">{entry.key}</span>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-bold text-sky-300 truncate">{entry.key}</span>
+                        <span className="text-[9px] text-slate-400">({entry.role})</span>
+                      </div>
                       <span
                         className={`px-1.5 py-0.2 rounded uppercase ${
                           entry.state === 'present'
                             ? 'bg-emerald-500/15 text-emerald-300'
                             : entry.state === 'missing_repaired'
-                            ? 'bg-amber-500/20 text-amber-200'
+                            ? 'bg-amber-500/20 text-amber-200 font-semibold'
                             : entry.state === 'macro'
                             ? 'bg-violet-500/20 text-violet-200'
                             : 'bg-sky-500/15 text-sky-300'
@@ -826,14 +840,34 @@ export function ParamsMethodsGeneratorModal({
                           : 'Generated'}
                       </span>
                     </div>
-                    <input
-                      type="text"
-                      value={entry.value}
-                      onChange={(e) =>
-                        setManualValues((prev) => ({ ...prev, [entry.key]: e.target.value }))
-                      }
-                      className="w-full px-2 py-1 rounded bg-[#0c1428] border border-slate-800 font-mono text-[11px] text-slate-100 focus:outline-none focus:border-violet-400"
-                    />
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={entry.value}
+                        onChange={(e) =>
+                          setManualValues((prev) => ({ ...prev, [entry.key]: e.target.value }))
+                        }
+                        className="flex-1 min-w-0 px-2 py-1 rounded bg-[#0c1428] border border-slate-800 font-mono text-[11px] text-slate-100 focus:outline-none focus:border-violet-400"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setManualValues((prev) => ({ ...prev, [entry.key]: `{${entry.key}}` }))
+                        }
+                        className="px-1.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-violet-300 font-mono text-[9px] cursor-pointer shrink-0"
+                        title={`Set macro {${entry.key}}`}
+                      >
+                        {`{${entry.key}}`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCrossTab('missing_cross_check')}
+                        className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300 font-mono text-[9px] cursor-pointer shrink-0"
+                        title="Cross-check with directory tips & quick flow"
+                      >
+                        <Sparkles className="w-3 h-3 text-emerald-400" />
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -959,10 +993,17 @@ export function ParamsMethodsGeneratorModal({
                 <div className="flex flex-wrap items-center gap-1 text-[10px] font-mono">
                   {(
                     [
+                      {
+                        id: 'missing_cross_check',
+                        label: `Cross-Check Missing (${generated.repairedMissingKeys.length})`,
+                      },
                       { id: 'tips_check', label: 'Tips & WHAT TO CHECK' },
                       { id: 'flow_example', label: 'QUICK FLOW & URL EXAMPLE' },
                       { id: 'extract_macros', label: 'How to extract' },
-                      { id: 'baul_dir', label: `${directoryBrand} Matches (${generated.baulDirectoryMatches.length})` },
+                      {
+                        id: 'baul_dir',
+                        label: `${directoryBrand} Matches (${generated.baulDirectoryMatches.length})`,
+                      },
                     ] as const
                   ).map((t) => (
                     <button
@@ -1020,6 +1061,238 @@ export function ParamsMethodsGeneratorModal({
                   })}
                 </div>
               </div>
+
+              {crossTab === 'missing_cross_check' && (
+                <div className="space-y-3 text-xs">
+                  {/* Quick action bar */}
+                  <div className="rounded-lg bg-[#050d18] border border-amber-500/30 p-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="font-semibold text-amber-200 flex items-center gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
+                        <span>
+                          {generated.repairedMissingKeys.length > 0
+                            ? `${generated.repairedMissingKeys.length} Missing / Repaired ID(s) detected in inbound query`
+                            : 'All active router IDs present or synthesized'}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-400">
+                        Cross-check against {directoryBrand} tips, QUICK FLOW steps, URL examples, and search jumper macros.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = { ...manualValues };
+                          generated.missingParamsCrossCheck.forEach((item) => {
+                            if (item.matchedExampleToken) {
+                              next[item.param] = item.matchedExampleToken;
+                            }
+                          });
+                          setManualValues(next);
+                          setRegenNonce((n) => n + 1);
+                        }}
+                        className="px-2.5 py-1 rounded bg-sky-600/25 border border-sky-500/40 hover:bg-sky-600/35 text-sky-200 text-[10px] font-semibold cursor-pointer whitespace-nowrap"
+                        title="Auto-fill missing parameters using verified example tokens from the directory"
+                      >
+                        Auto-Fill Directory Examples
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = { ...manualValues };
+                          generated.missingParamsCrossCheck.forEach((item) => {
+                            if (item.recommendedMacro) {
+                              next[item.param] = item.recommendedMacro.macro;
+                            }
+                          });
+                          setManualValues(next);
+                          setRegenNonce((n) => n + 1);
+                        }}
+                        className="px-2.5 py-1 rounded bg-violet-600/25 border border-violet-500/40 hover:bg-violet-600/35 text-violet-200 text-[10px] font-semibold cursor-pointer whitespace-nowrap"
+                        title="Inject recommended search jumper macros for all missing IDs"
+                      >
+                        Inject All Macros
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setMissingFilterOnly((p) => !p)}
+                        className="px-2 py-1 rounded bg-slate-800 text-slate-300 hover:text-white text-[10px] font-mono cursor-pointer"
+                      >
+                        {missingFilterOnly ? 'Show All IDs' : 'Missing Only'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Parameter Cross-Check Cards */}
+                  <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
+                    {(missingFilterOnly
+                      ? generated.missingParamsCrossCheck.filter(
+                          (c) => c.state !== 'present' || c.isRequiredByRouter || c.isRequiredByModule
+                        )
+                      : generated.missingParamsCrossCheck
+                    ).map((item) => {
+                      const isMissing = item.state !== 'present';
+                      return (
+                        <div
+                          key={item.param}
+                          className={`rounded-lg border p-3 space-y-2.5 transition-colors ${
+                            isMissing
+                              ? 'bg-[#0a1224] border-amber-500/40'
+                              : 'bg-[#060e1c] border-slate-800'
+                          }`}
+                        >
+                          {/* Row 1: Header + Value Input + Quick Actions */}
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-sm font-bold text-sky-300">
+                                {item.param}
+                              </span>
+                              <span className="text-[10px] text-slate-400">({item.role})</span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-mono uppercase ${
+                                  item.state === 'present'
+                                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                    : item.state === 'missing_repaired'
+                                    ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40 font-bold'
+                                    : item.state === 'macro'
+                                    ? 'bg-violet-500/20 text-violet-200 border border-violet-500/40'
+                                    : 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
+                                }`}
+                              >
+                                {item.state === 'present'
+                                  ? 'Inbound Present'
+                                  : item.state === 'missing_repaired'
+                                  ? 'Missing / Repaired'
+                                  : item.state === 'macro'
+                                  ? 'Macro Bound'
+                                  : 'Generated'}
+                              </span>
+                              {item.isRequiredByRouter && (
+                                <span className="text-[9px] font-mono text-rose-300 uppercase">
+                                  Required
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-1.5">
+                              {onOpenBaulDirectory && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onClose();
+                                    onOpenBaulDirectory({
+                                      query: item.param,
+                                      provider: activeRouter.provider,
+                                      sourceContextLabel: `Param: ${item.param} (${activeRouter.shortLabel || activeRouter.name})`,
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-[10px] font-semibold text-emerald-200 cursor-pointer"
+                                  title={`Search ${directoryBrand} directory for ${item.param}`}
+                                >
+                                  <Search className="w-2.5 h-2.5 text-emerald-400" />
+                                  <span>Search Directory</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Current Value field */}
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-[10px] text-slate-400 shrink-0">Current Value:</span>
+                            <input
+                              type="text"
+                              value={item.currentValue}
+                              onChange={(e) =>
+                                setManualValues((prev) => ({ ...prev, [item.param]: e.target.value }))
+                              }
+                              className="flex-1 px-2.5 py-1 rounded bg-[#060a15] border border-slate-700 text-xs font-mono text-slate-100 focus:outline-none focus:border-violet-400"
+                            />
+                          </div>
+
+                          {/* Tips & Guidance */}
+                          {item.matchedTips.length > 0 && (
+                            <div className="space-y-1 pt-1.5 border-t border-slate-800/80">
+                              <div className="font-mono text-[10px] uppercase text-emerald-300 font-semibold flex items-center gap-1">
+                                <span>Directory Tips &amp; Rules:</span>
+                              </div>
+                              <ul className="space-y-0.5 text-[11px] text-slate-300 pl-2">
+                                {item.matchedTips.map((tip, ti) => (
+                                  <li key={ti} className="leading-relaxed">• {tip}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+
+                          {/* QUICK FLOW Step */}
+                          {item.matchedQuickFlowSteps.length > 0 && (
+                            <div className="space-y-1 pt-1.5 border-t border-slate-800/80">
+                              <div className="font-mono text-[10px] uppercase text-sky-300 font-semibold">
+                                QUICK FLOW Alignment:
+                              </div>
+                              <div className="space-y-0.5 text-[11px] text-slate-300 pl-2 font-mono">
+                                {item.matchedQuickFlowSteps.map((step, si) => (
+                                  <div key={si} className="text-slate-200">
+                                    → {step}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* URL Example & Search Jumper Macro Action Bar */}
+                          <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {item.matchedExampleToken && (
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-mono text-slate-400">Example:</span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setManualValues((prev) => ({ ...prev, [item.param]: item.matchedExampleToken }))
+                                    }
+                                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 font-mono border border-slate-700 cursor-pointer flex items-center gap-1"
+                                    title="Click to copy this directory example value into current value"
+                                  >
+                                    <span>{item.matchedExampleToken}</span>
+                                    <span className="text-[9px] text-slate-400">(Use)</span>
+                                  </button>
+                                </div>
+                              )}
+                              {item.recommendedMacro && (
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-mono text-slate-400">Macro:</span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setManualValues((prev) => ({
+                                        ...prev,
+                                        [item.param]: item.recommendedMacro!.macro,
+                                      }))
+                                    }
+                                    className="px-2 py-0.5 rounded bg-violet-600/30 hover:bg-violet-600/45 text-violet-200 font-mono border border-violet-500/40 cursor-pointer flex items-center gap-1"
+                                    title={`Inject Search Jumper macro ${item.recommendedMacro.macro}`}
+                                  >
+                                    <span>{item.recommendedMacro.macro}</span>
+                                    <span className="text-[9px] text-violet-300">(Inject)</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="text-slate-500 font-mono text-[9px]">
+                              {item.matchedRoutersSummary}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {crossTab === 'tips_check' && (
                 <div className="space-y-2.5 text-xs">

@@ -110,6 +110,26 @@ export interface DirectoryParamCheckItem {
   matchedRoutersCount: number;
 }
 
+export interface MissingParamCrossCheck {
+  param: string;
+  role: string;
+  state: GeneratedParamEntry['state'];
+  currentValue: string;
+  isRequiredByRouter: boolean;
+  isRequiredByModule: boolean;
+  matchedTips: string[];
+  matchedQuickFlowSteps: string[];
+  matchedWhatToCheck: FaulCheckItem[];
+  matchedExampleToken: string;
+  exampleUrlSample: string;
+  recommendedMacro?: {
+    label: string;
+    macro: string;
+  };
+  directoryMatchesCount: number;
+  matchedRoutersSummary: string;
+}
+
 export interface ParamsMethodsGenerationResult {
   targetRouter: BaulRouterItem;
   targetModule: FaulSubModuleSpec;
@@ -130,6 +150,7 @@ export interface ParamsMethodsGenerationResult {
   jumperCheck: FaulExtractionResult;
   baulDirectoryMatches: BaulLookupFinding[];
   directoryCoverage: DirectoryParamCheckItem[];
+  missingParamsCrossCheck: MissingParamCrossCheck[];
 }
 
 export const ALL_FAUL_MACRO_CHIPS: { label: string; macro: string; targetParam: string }[] = [
@@ -739,6 +760,15 @@ export function synthesizeParamsAndMethods(options: {
     };
   });
 
+  const missingParamsCrossCheck = buildMissingParamsCrossCheck({
+    entries,
+    router,
+    module: mod,
+    routers,
+    baulDirectoryMatches,
+    paramsCatalog,
+  });
+
   return {
     targetRouter: router,
     targetModule: mod,
@@ -759,6 +789,7 @@ export function synthesizeParamsAndMethods(options: {
     jumperCheck,
     baulDirectoryMatches: baulDirectoryMatches.slice(0, 8),
     directoryCoverage,
+    missingParamsCrossCheck,
   };
 }
 
@@ -781,4 +812,145 @@ export function extractChecklistView(
     exampleUrl: mod.exampleUrl,
     howToExtract: mod.howToExtract,
   };
+}
+
+export function buildMissingParamsCrossCheck(options: {
+  entries: GeneratedParamEntry[];
+  router: BaulRouterItem;
+  module: FaulSubModuleSpec;
+  routers: BaulRouterItem[];
+  baulDirectoryMatches: BaulLookupFinding[];
+  paramsCatalog: ParamCatalogItem[];
+}): MissingParamCrossCheck[] {
+  const { entries, router, module: mod, routers, baulDirectoryMatches, paramsCatalog } = options;
+
+  const catalogMap = new Map(paramsCatalog.map((p) => [p.key.toLowerCase(), p]));
+  const checklist = extractChecklistView(router, mod);
+
+  // Parse example URL search params
+  const exampleParamsMap = new Map<string, string>();
+  if (mod.exampleUrl) {
+    try {
+      const u = new URL(mod.exampleUrl);
+      u.searchParams.forEach((v, k) => {
+        if (k && v) exampleParamsMap.set(k.toLowerCase(), v);
+      });
+    } catch {
+      const m = mod.exampleUrl.match(/[?&]([a-zA-Z0-9_]+)=([^&#\s]+)/g) || [];
+      m.forEach((part) => {
+        const [k, v] = part.slice(1).split('=');
+        if (k && v) exampleParamsMap.set(k.toLowerCase(), decodeURIComponent(v));
+      });
+    }
+  }
+
+  // Cross-router map
+  const routerInputsMap = new Map<string, { router: BaulRouterItem; example: string }[]>();
+  for (const r of routers) {
+    if (r.id === 'baul_inicio') continue;
+    for (const inp of r.inputs) {
+      const kLow = inp.param.toLowerCase();
+      const list = routerInputsMap.get(kLow) || [];
+      list.push({ router: r, example: inp.example });
+      routerInputsMap.set(kLow, list);
+    }
+  }
+
+  return entries.map((entry) => {
+    const keyLower = entry.key.toLowerCase();
+    const cat = catalogMap.get(keyLower);
+
+    const isRequiredByRouter = router.inputs.some(
+      (i) => i.param.toLowerCase() === keyLower && i.required
+    );
+    const isRequiredByModule = mod.fields.some(
+      (f) => f.key.toLowerCase() === keyLower && f.required
+    );
+
+    // Tips matching this parameter
+    const matchedTips: string[] = [];
+    checklist.tips.forEach((t) => {
+      const tLow = t.toLowerCase();
+      if (
+        tLow.includes(keyLower) ||
+        (keyLower === 'survey_id' && /study|survey|id del proyecto|project/i.test(t)) ||
+        (keyLower === 'risn' && /risn|7-9|purespectrum/i.test(t)) ||
+        (keyLower === 'transaction_id' && /transaction|transacción|tx_/i.test(t)) ||
+        (keyLower === 'token' && /token|session|gateway/i.test(t)) ||
+        (keyLower === 'k2' && /k2|qualtrics|hmac/i.test(t)) ||
+        (keyLower === 'psid' && /panelist|psid|respondent/i.test(t)) ||
+        (keyLower === 'hash' && /hash|md5|signature|checksum/i.test(t))
+      ) {
+        if (!matchedTips.includes(t)) matchedTips.push(t);
+      }
+    });
+
+    // Quick Flow steps matching this parameter
+    const matchedQuickFlowSteps: string[] = [];
+    checklist.quickFlow.forEach((q, idx) => {
+      const qLow = q.toLowerCase();
+      if (
+        qLow.includes(keyLower) ||
+        (keyLower === 'survey_id' && /step 1|study|start|initial/i.test(q)) ||
+        (keyLower === 'risn' && /step 2|risn|purespec/i.test(q)) ||
+        (keyLower === 'transaction_id' && /transaction|step 2|step 3/i.test(q)) ||
+        (keyLower === 'token' && /token|session/i.test(q)) ||
+        (keyLower === 'k2' && /hash|k2|signature/i.test(q))
+      ) {
+        const stepLabel = `Flow Step ${idx + 1}: ${q}`;
+        if (!matchedQuickFlowSteps.includes(stepLabel)) matchedQuickFlowSteps.push(stepLabel);
+      }
+    });
+    if (matchedQuickFlowSteps.length === 0 && checklist.quickFlow.length > 0) {
+      matchedQuickFlowSteps.push(`Flow Step 1: ${checklist.quickFlow[0]}`);
+    }
+
+    // What to check rules
+    const matchedWhatToCheck = checklist.whatToCheck.filter((w) => {
+      const codeMatches = w.code ? w.code.toLowerCase().includes(keyLower) : false;
+      const labelMatches = w.label.toLowerCase().includes(keyLower);
+      const detailMatches = w.detail.toLowerCase().includes(keyLower);
+      return codeMatches || labelMatches || detailMatches;
+    });
+
+    // URL example token
+    const exampleVal =
+      exampleParamsMap.get(keyLower) ||
+      router.inputs.find((i) => i.param.toLowerCase() === keyLower)?.example ||
+      cat?.example ||
+      '';
+
+    // Macro chip recommended
+    const macroChip = ALL_FAUL_MACRO_CHIPS.find(
+      (m) =>
+        m.targetParam.toLowerCase() === keyLower ||
+        m.macro.toLowerCase() === `{${keyLower}}`
+    );
+
+    // Matching routers from directory
+    const matchingRouters = routerInputsMap.get(keyLower) || [];
+    const matchedRoutersSummary =
+      matchingRouters.length > 0
+        ? `${matchingRouters.length} routers (${matchingRouters.slice(0, 3).map((mr) => mr.router.shortLabel || mr.router.name).join(', ')})`
+        : 'Module Specific';
+
+    return {
+      param: entry.key,
+      role: cat?.role || entry.role || 'Parameter',
+      state: entry.state,
+      currentValue: entry.value,
+      isRequiredByRouter,
+      isRequiredByModule,
+      matchedTips: matchedTips.slice(0, 3),
+      matchedQuickFlowSteps: matchedQuickFlowSteps.slice(0, 2),
+      matchedWhatToCheck,
+      matchedExampleToken: exampleVal,
+      exampleUrlSample: checklist.exampleUrl,
+      recommendedMacro: macroChip
+        ? { label: macroChip.label, macro: macroChip.macro }
+        : { label: `${entry.key} Macro`, macro: `{${entry.key}}` },
+      directoryMatchesCount: matchingRouters.length,
+      matchedRoutersSummary,
+    };
+  });
 }

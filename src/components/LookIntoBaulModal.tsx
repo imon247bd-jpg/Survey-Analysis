@@ -632,14 +632,17 @@ export function LookIntoBaulModal({
                             onOpenParamsMethods({
                               router: item.router,
                               module: item.module,
-                              query: filters.query,
+                              query:
+                                filters.query.trim() ||
+                                item.module.exampleUrl ||
+                                item.router.baseUrl,
                             });
                           }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 hover:bg-amber-500/25 text-amber-200 text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
-                          title="Generate missing IDs with Params & Methods for this module"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 hover:bg-amber-500/25 text-amber-200 text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                          title="Cross-check & generate missing IDs with Params & Methods for this module"
                         >
-                          <Sparkles className="w-3 h-3" />
-                          <span>Generate IDs</span>
+                          <Sparkles className="w-3 h-3 text-amber-300" />
+                          <span>Params &amp; Methods</span>
                         </button>
                       )}
 

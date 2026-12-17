@@ -340,7 +340,7 @@ export function buildFullMethodsCatalog(routers: BaulRouterItem[]): MethodCatalo
   for (const m of CANONICAL_CORE_METHODS) {
     map.set(m.name.toLowerCase(), {
       ...m,
-      sourceRouters: ['FAUL.APP Core / baul.app'],
+      sourceRouters: ['SurveyDB-01 Core'],
       isCoreMethod: true,
     });
   }
@@ -582,7 +582,7 @@ export function synthesizeParamsAndMethods(options: {
   const baseHostUrl = (() => {
     const raw = mod.exampleUrl || router.baseUrl;
     if (raw.includes('baul.app')) {
-      return `https://router.faul.app/${(router.routerCode || 'custom').toLowerCase()}/start`;
+      return `https://router.surveydb01.local/${(router.routerCode || 'custom').toLowerCase()}/start`;
     }
     return raw.split('?')[0];
   })();

@@ -55,7 +55,7 @@ const MODEL_OPTIONS = [
 ];
 
 const ROLE_PRESETS = [
-  { label: 'FAUL.APP Router Specialist', prompt: 'You are an expert FAUL.APP router and survey module specialist. Help configure parameters, troubleshoot upstream endpoints, and trace survey token propagation.' },
+  { label: 'SurveyDB-01 Router Specialist', prompt: 'You are an expert SurveyDB-01 router and survey module specialist. Help configure parameters, troubleshoot upstream endpoints, and trace survey token propagation.' },
   { label: 'Survey Design Expert', prompt: 'You are a professional survey research psychologist and survey builder expert. Help draft engaging questions, rating scales, and logic.' },
   { label: 'Webhook & Quota Architect', prompt: 'You are a backend webhook architecture engineer. Help configure sliding window rate limits, burst caps, and payload delivery inspection.' },
   { label: 'Data Analyst & Insights', prompt: 'You are a quantitative research data analyst. Help analyze survey responses, sentiment distribution, and completion rates.' },
@@ -65,18 +65,21 @@ export function GeminiChatWidget({
   onClose,
   initialPrompt,
   contextBanner,
+  isAdmin = false,
 }: {
   onClose?: () => void;
   initialPrompt?: string;
   contextBanner?: string;
+  isAdmin?: boolean;
 }) {
+  const brandLabel = isAdmin ? 'Baul.app' : 'SurveyDB-01';
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 'msg_welcome',
       role: 'assistant',
       text: contextBanner
         ? `Ready to assist with ${contextBanner}. Ask me to inspect tokens, debug callback URLs, explain maintenance flags, or generate custom router templates.`
-        : 'Hello! I am your AI assistant. I can help you design surveys, configure FAUL.APP router modules across our 33+ connected providers, analyze telemetry, and troubleshoot webhook quotas. What would you like to explore today?',
+        : `Hello! I am your AI assistant. I can help you design surveys, configure ${brandLabel} router modules across our 34+ connected providers, analyze telemetry, and troubleshoot webhook quotas. What would you like to explore today?`,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     },
   ]);
@@ -214,8 +217,8 @@ export function GeminiChatWidget({
             <Bot className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="font-display text-sm font-bold">Gemini AI Assistant & Baul.app Search</h2>
-            <p className="text-[11px] text-slate-300">Multi-turn chat with live Baul.app router catalog grounding</p>
+            <h2 className="font-display text-sm font-bold">Gemini AI Assistant &amp; {brandLabel} Search</h2>
+            <p className="text-[11px] text-slate-300">Multi-turn chat with live {brandLabel} router catalog grounding</p>
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -428,12 +431,12 @@ export function GeminiChatWidget({
                 </div>
               )}
 
-              {/* Baul.app Search Grounding Matches if any */}
+              {/* Router Catalog Search Grounding Matches if any */}
               {m.baulMatches && m.baulMatches.length > 0 && (
                 <div className="mt-3 pt-3 border-t border-slate-100 space-y-2">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
                     <Search className="w-3.5 h-3.5" />
-                    <span>Baul.app Router Catalog Matches ({m.baulMatches.length})</span>
+                    <span>{brandLabel} Router Catalog Matches ({m.baulMatches.length})</span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {m.baulMatches.map((bm) => (
@@ -447,7 +450,9 @@ export function GeminiChatWidget({
                             {bm.activeStudies} active
                           </span>
                         </div>
-                        <p className="font-mono text-[10px] text-slate-500 truncate">{bm.url}</p>
+                        <p className="font-mono text-[10px] text-slate-500 truncate">
+                          {isAdmin ? bm.url : bm.url.replace(/https?:\/\/(?:www\.)?baul\.app[^\s]*/gi, 'SurveyDB-01 Directory')}
+                        </p>
                       </div>
                     ))}
                   </div>
@@ -459,12 +464,12 @@ export function GeminiChatWidget({
 
         {loading && (
           <div className="flex items-start gap-3">
-            <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0 animate-pulse">
+            <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
               <Bot className="w-4 h-4" />
             </div>
             <div className="bg-white border border-slate-200 rounded-xl rounded-tl-none px-4 py-3 text-sm text-slate-500 shadow-xs flex items-center gap-2">
               <RefreshCw className="w-4 h-4 animate-spin text-indigo-600" />
-              <span>Thinking and searching Baul.app catalog...</span>
+              <span>Thinking and searching {brandLabel} catalog...</span>
             </div>
           </div>
         )}
@@ -485,7 +490,7 @@ export function GeminiChatWidget({
           type="text"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask anything about surveys, Baul.app routers, modules, or rate limits..."
+          placeholder={`Ask anything about surveys, ${brandLabel} routers, modules, or rate limits...`}
           className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-slate-400"
         />
         <button

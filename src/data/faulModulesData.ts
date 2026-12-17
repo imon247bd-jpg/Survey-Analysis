@@ -734,7 +734,7 @@ function buildParamsMethodsSubModule(router: BaulRouterItem): FaulSubModuleSpec 
     primaryFieldKey: primaryInput.param,
     exampleTokenValue: primaryInput.example,
     exampleUrl: `${safeBase}?survey_id=${(router.routerCode || 'SPEC2').slice(0, 5)}-9904&${primaryInput.param}=${encodeURIComponent(primaryInput.example)}&transaction_id=323633826708&supplier_code=PS_SUP_09`,
-    tipSummary: `${short} Params & Methods Generator — repairs missing/disappeared IDs across Gateway, HASH, POSTBACK, PureScore, MD5 & RST methods with baul.app directory cross-check.`,
+    tipSummary: `${short} Params & Methods Generator — repairs missing/disappeared IDs across Gateway, HASH, POSTBACK, PureScore, MD5 & RST methods with SurveyDB-01 directory cross-check.`,
     cryptoAlgorithm: 'hmac-sha256',
     signatureFieldKey: 'K2',
     whatToCheck: [
@@ -749,7 +749,7 @@ function buildParamsMethodsSubModule(router: BaulRouterItem): FaulSubModuleSpec 
     quickFlow: [
       'Open the Params & Methods workbench or paste a partial/broken URL above.',
       'Select missing IDs (survey_id, RISN, transaction_id, token, K2, supplier_code) and router Methods.',
-      'Cross-check generated parameters with baul.app tips, WHAT TO CHECK & Search Jumper macros.',
+      'Cross-check generated parameters with SurveyDB-01 tips, WHAT TO CHECK & Search Jumper macros.',
     ],
     howToExtract: [
       'Extracts query keys (?survey_id=, ?RISN=, ?transaction_id=, ?token=, ?K2=, ?supplier_code=) and UUID 8-4-4-4-12 patterns.',

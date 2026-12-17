@@ -490,6 +490,49 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ComplianceEvent": {
+      "title": "Compliance & Parity Telemetry Event",
+      "description": "QA compliance gate enforcement, speeder blocks, token repair, and router parity sync logs readable strictly by Synced Primary Admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventType": {
+          "type": "string",
+          "enum": ["compliance_block", "compliance_pass", "parity_sync", "token_repair", "callback_dispatch"]
+        },
+        "routerId": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "routerName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "outcome": {
+          "type": "string",
+          "enum": ["complete", "terminate", "quotafull", "security", "parity"]
+        },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "elapsedSeconds": { "type": "number", "minimum": 0, "maximum": 86400 },
+        "minLoiSeconds": { "type": "number", "minimum": 0, "maximum": 3600 },
+        "missingTokens": { "type": "array", "maxItems": 15, "items": { "type": "string", "maxLength": 64 } },
+        "casingWarnings": { "type": "array", "maxItems": 15, "items": { "type": "string", "maxLength": 120 } },
+        "compliancePassed": { "type": "boolean" },
+        "reason": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "eventType",
+        "routerId",
+        "routerName",
+        "outcome",
+        "actorUid",
+        "actorEmail",
+        "elapsedSeconds",
+        "minLoiSeconds",
+        "missingTokens",
+        "casingWarnings",
+        "compliancePassed",
+        "reason",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -546,6 +589,12 @@
         "$ref": "#/entities/HostingConnection"
       },
       "description": "Non-secret cloud hosting and deployment configurations synchronized across owners and primary admins."
+    },
+    "/complianceEvents/{eventId}": {
+      "schema": {
+        "$ref": "#/entities/ComplianceEvent"
+      },
+      "description": "Compliance gate & parity sync telemetry logs readable strictly by Synced Primary Admins."
     }
   }
 }

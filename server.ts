@@ -1646,6 +1646,38 @@ Return a strict JSON object with this exact structure (no markdown fences around
     acc.lastError = probe.error;
   }
 
+  interface ServerComplianceTelemetryEntry {
+    id: string;
+    eventType: 'compliance_block' | 'compliance_pass' | 'parity_sync' | 'callback_dispatch';
+    routerId: string;
+    routerName: string;
+    outcome: 'complete' | 'terminate' | 'quotafull' | 'security' | 'parity';
+    elapsedSeconds: number;
+    minLoiSeconds: number;
+    missingTokens: string[];
+    casingWarnings: string[];
+    compliancePassed: boolean;
+    reason: string;
+    timestamp: string;
+  }
+
+  const complianceTelemetryLog: ServerComplianceTelemetryEntry[] = [];
+
+  function recordComplianceTelemetry(
+    entry: Omit<ServerComplianceTelemetryEntry, 'id' | 'timestamp'>
+  ): ServerComplianceTelemetryEntry {
+    const fullEntry: ServerComplianceTelemetryEntry = {
+      ...entry,
+      id: `cmp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: new Date().toISOString(),
+    };
+    complianceTelemetryLog.unshift(fullEntry);
+    if (complianceTelemetryLog.length > 250) {
+      complianceTelemetryLog.length = 250;
+    }
+    return fullEntry;
+  }
+
   function recordTelemetrySeriesPoint(
     outcomes: ProbeOutcome[],
     trigger: 'cron' | 'manual' | 'startup' | 'batch',
@@ -2521,15 +2553,26 @@ Return a strict JSON object with this exact structure (no markdown fences around
     });
   });
 
-  // Core Callback Test Dispatcher (supports live HTTP probe + simulated JSON payload dispatch)
+  // Core Callback Test Dispatcher (supports live HTTP probe + simulated JSON payload dispatch + LOI/token compliance gate)
   async function executeSingleCallbackDispatchCore(params: {
     callbackUrl: string;
     mode?: 'both' | 'live_probe' | 'simulated_payload';
     routerName?: string;
     provider?: string;
-    outcome?: 'complete' | 'terminate' | 'quotafull';
+    outcome?: 'complete' | 'terminate' | 'quotafull' | 'security';
     respondentId?: string;
     customPayload?: Record<string, unknown>;
+    compliance?: {
+      routerId?: string;
+      minLoiSeconds?: number;
+      elapsedSeconds?: number;
+      requiredParams?: string[];
+      caseSensitiveParams?: string[];
+      signingMethod?: string;
+      enforceCompliance?: boolean;
+      securityUrl?: string;
+      securityCode?: string;
+    };
   }) {
     const {
       callbackUrl,
@@ -2539,6 +2582,7 @@ Return a strict JSON object with this exact structure (no markdown fences around
       outcome = 'complete',
       respondentId,
       customPayload,
+      compliance,
     } = params;
 
     if (!callbackUrl || typeof callbackUrl !== 'string' || !callbackUrl.trim()) {
@@ -2548,8 +2592,10 @@ Return a strict JSON object with this exact structure (no markdown fences around
     const rawUrl = callbackUrl.trim();
     const effectiveMode: 'both' | 'live_probe' | 'simulated_payload' =
       mode === 'live_probe' || mode === 'simulated_payload' ? mode : 'both';
-    const effectiveOutcome: 'complete' | 'terminate' | 'quotafull' =
-      outcome === 'terminate' || outcome === 'quotafull' ? outcome : 'complete';
+    const effectiveOutcome: 'complete' | 'terminate' | 'quotafull' | 'security' =
+      outcome === 'terminate' || outcome === 'quotafull' || outcome === 'security'
+        ? outcome
+        : 'complete';
 
     const macroMatches =
       rawUrl.match(/(\{[^}]+\}|\[#[^#]+#\]|%%[^%]+%%|\[RESPID\]|\[RID\]|xxxxx)/gi) || [];
@@ -2571,10 +2617,12 @@ Return a strict JSON object with this exact structure (no markdown fences around
     await assertSafeExternalUrl(resolvedUrl);
 
     const queryParams: Record<string, string> = {};
+    const rawQueryKeys: string[] = [];
     try {
       const parsed = new URL(resolvedUrl);
       parsed.searchParams.forEach((v, k) => {
         queryParams[k] = v;
+        rawQueryKeys.push(k);
       });
     } catch {
       // ignore
@@ -2615,7 +2663,122 @@ Return a strict JSON object with this exact structure (no markdown fences around
       lowerParams.get('stat') ||
       lowerParams.get('status') ||
       lowerParams.get('outcome') ||
-      (effectiveOutcome === 'complete' ? '10' : effectiveOutcome === 'terminate' ? '20' : '40');
+      (effectiveOutcome === 'complete'
+        ? '10'
+        : effectiveOutcome === 'terminate'
+        ? '20'
+        : effectiveOutcome === 'security'
+        ? '30'
+        : '40');
+
+    // Enforce QA duration + token/casing compliance gate when compliance context is provided
+    const hasComplianceContext = Boolean(compliance && typeof compliance === 'object');
+    const minLoiSeconds = Math.max(0, Number(compliance?.minLoiSeconds ?? 0));
+    const elapsedSeconds = Math.max(0, Number(compliance?.elapsedSeconds ?? minLoiSeconds));
+    const remainingSeconds = Math.max(0, minLoiSeconds - elapsedSeconds);
+    const missingRequiredTokens: string[] = [];
+    const casingWarnings: string[] = [];
+
+    if (hasComplianceContext) {
+      const reqList = Array.isArray(compliance?.requiredParams) ? compliance!.requiredParams : [];
+      for (const reqKey of reqList) {
+        const lk = String(reqKey).toLowerCase();
+        const directHit = lowerParams.get(lk);
+        const isRespondentAlias =
+          ['psid', 'rid', 'id', 'uid', 'transaction_id', 'trans_id', 'user_id', 'ext_user_id', 'request_uuid', 'ticket', 'sub_id', 'resp_id', 'panelist', 'risn'].includes(lk) &&
+          Boolean(effectiveRid && !effectiveRid.startsWith('sim_rid_'));
+        if ((!directHit || !directHit.trim()) && !isRespondentAlias) {
+          missingRequiredTokens.push(String(reqKey));
+        }
+      }
+
+      const strictCasing = Array.isArray(compliance?.caseSensitiveParams)
+        ? compliance!.caseSensitiveParams
+        : [];
+      for (const exactKey of strictCasing) {
+        const lk = String(exactKey).toLowerCase();
+        const rawHits = rawQueryKeys.filter((k) => k.toLowerCase() === lk);
+        if (rawHits.length > 0 && !rawHits.includes(exactKey)) {
+          casingWarnings.push(`Expected exact param "${exactKey}", received "${rawHits[0]}"`);
+        }
+      }
+    }
+
+    const durationViolated =
+      hasComplianceContext &&
+      effectiveOutcome === 'complete' &&
+      compliance?.enforceCompliance !== false &&
+      minLoiSeconds > 0 &&
+      elapsedSeconds < minLoiSeconds;
+
+    const tokenViolated =
+      hasComplianceContext &&
+      effectiveOutcome === 'complete' &&
+      compliance?.enforceCompliance !== false &&
+      missingRequiredTokens.length > 0;
+
+    if (durationViolated || tokenViolated) {
+      const reasonParts: string[] = [];
+      if (durationViolated) {
+        reasonParts.push(
+          `Speeder compliance gate blocked Complete dispatch: ${elapsedSeconds}s elapsed < ${minLoiSeconds}s minimum LOI.`
+        );
+      }
+      if (tokenViolated) {
+        reasonParts.push(
+          `Missing required parameter(s): ${missingRequiredTokens.join(', ')}.`
+        );
+      }
+      if (casingWarnings.length > 0) {
+        reasonParts.push(casingWarnings.join('; '));
+      }
+      const blockReason = reasonParts.join(' ');
+
+      recordComplianceTelemetry({
+        eventType: 'compliance_block',
+        routerId: String(compliance?.routerId || routerName || 'unknown'),
+        routerName: typeof routerName === 'string' ? routerName : 'Survey Router',
+        outcome: effectiveOutcome,
+        elapsedSeconds,
+        minLoiSeconds,
+        missingTokens: missingRequiredTokens,
+        casingWarnings,
+        compliancePassed: false,
+        reason: blockReason,
+      });
+
+      return {
+        verified: false,
+        complianceBlocked: true,
+        mode: effectiveMode,
+        checkedAt: new Date().toISOString(),
+        originalUrl: rawUrl,
+        resolvedUrl,
+        complianceReport: {
+          passed: false,
+          elapsedSeconds,
+          minLoiSeconds,
+          remainingSeconds,
+          missingRequiredTokens,
+          casingWarnings,
+          reason: blockReason,
+          recommendedOutcome: 'security',
+          recommendedCode: compliance?.securityCode || 'status=security',
+          recommendedSecurityUrl: compliance?.securityUrl || null,
+        },
+        parameterAudit: {
+          detectedRid: effectiveRid,
+          detectedToken: detectedToken || null,
+          detectedOutcomeCode,
+          paramCount: Object.keys(queryParams).length,
+          hasUnreplacedMacros: macroMatches.length > 0,
+          unreplacedMacros: Array.from(new Set(macroMatches)),
+        },
+        sentPayload: null,
+        probe: null,
+        dispatch: null,
+      };
+    }
 
     const sentPayload =
       effectiveMode === 'live_probe'
@@ -2653,12 +2816,42 @@ Return a strict JSON object with this exact structure (no markdown fences around
         (dispatchResult && dispatchResult.delivered)
     );
 
+    if (hasComplianceContext) {
+      recordComplianceTelemetry({
+        eventType: effectiveOutcome === 'complete' ? 'compliance_pass' : 'callback_dispatch',
+        routerId: String(compliance?.routerId || routerName || 'unknown'),
+        routerName: typeof routerName === 'string' ? routerName : 'Survey Router',
+        outcome: effectiveOutcome,
+        elapsedSeconds,
+        minLoiSeconds,
+        missingTokens: missingRequiredTokens,
+        casingWarnings,
+        compliancePassed: true,
+        reason: `Verified ${effectiveOutcome} callback dispatch (${elapsedSeconds}s elapsed).`,
+      });
+    }
+
     return {
       verified,
+      complianceBlocked: false,
       mode: effectiveMode,
       checkedAt: new Date().toISOString(),
       originalUrl: rawUrl,
       resolvedUrl,
+      complianceReport: hasComplianceContext
+        ? {
+            passed: casingWarnings.length === 0,
+            elapsedSeconds,
+            minLoiSeconds,
+            remainingSeconds: 0,
+            missingRequiredTokens,
+            casingWarnings,
+            reason:
+              casingWarnings.length > 0
+                ? casingWarnings.join('; ')
+                : `Compliance verified (${elapsedSeconds}s >= ${minLoiSeconds}s min LOI).`,
+          }
+        : undefined,
       parameterAudit: {
         detectedRid: effectiveRid,
         detectedToken: detectedToken || null,
@@ -2931,6 +3124,129 @@ Return a strict JSON object with this exact structure (no markdown fences around
         error: err instanceof Error ? err.message : 'Unable to execute Look into baul.app request.',
       });
     }
+  });
+
+  // Synchronize all 26+ upstream router schemas & probe live endpoint parity
+  app.post('/api/baul/parity-sync', async (req, res) => {
+    try {
+      const targets = Array.isArray(req.body?.targets) ? req.body.targets.slice(0, 45) : [];
+      const probeLive = req.body?.probeLive !== false;
+      const checkedAt = new Date().toISOString();
+
+      const results: Array<{
+        id: string;
+        routerCode: string;
+        name: string;
+        provider: string;
+        schemaAligned: boolean;
+        hasSecurityExit: boolean;
+        minLoiSeconds: number;
+        signingMethod: string;
+        parityVersion: string;
+        verified: boolean;
+        httpStatus: number;
+        latencyMs: number;
+        status: string;
+      }> = [];
+
+      const poolSize = 8;
+      for (let i = 0; i < targets.length; i += poolSize) {
+        const chunk = targets.slice(i, i + poolSize);
+        const chunkOut = await Promise.all(
+          chunk.map(async (item: any) => {
+            const targetUrl = typeof item?.url === 'string' ? item.url.trim() : '';
+            const schemaAligned =
+              Number(item?.outputsCount || 0) >= 4 && Boolean(item?.hasSecurityExit);
+            let probe: ProbeOutcome | null = null;
+            if (probeLive && targetUrl) {
+              probe = await probeUrlLive(targetUrl, String(item?.id || ''));
+              if (probe.status !== 'blocked') {
+                recordModuleProbeTelemetry(probe, {
+                  name: typeof item?.name === 'string' ? item.name : undefined,
+                  provider: typeof item?.provider === 'string' ? item.provider : undefined,
+                  url: targetUrl,
+                });
+              }
+            }
+            return {
+              id: String(item?.id || ''),
+              routerCode: String(item?.routerCode || ''),
+              name: String(item?.name || 'Router Module'),
+              provider: String(item?.provider || 'Survey Router'),
+              schemaAligned,
+              hasSecurityExit: Boolean(item?.hasSecurityExit),
+              minLoiSeconds: Math.max(0, Number(item?.minLoiSeconds ?? 30)),
+              signingMethod: String(item?.signingMethod || 'none'),
+              parityVersion: String(item?.parityVersion || '2026.2'),
+              verified: Boolean(probe?.verified),
+              httpStatus: probe?.httpStatus ?? 200,
+              latencyMs: probe?.latencyMs ?? 0,
+              status: probe?.status || (schemaAligned ? 'synced' : 'degraded'),
+            };
+          })
+        );
+        results.push(...chunkOut);
+      }
+
+      const schemaCompliantCount = results.filter((r) => r.schemaAligned).length;
+      const reachableCount = results.filter((r) => r.verified).length;
+      baulConnectionState.lastHeartbeat = checkedAt;
+      if (reachableCount > 0) {
+        baulConnectionState.connected = true;
+        baulConnectionState.status = 'active';
+        baulConnectionState.packetsSynced += reachableCount;
+      }
+
+      recordComplianceTelemetry({
+        eventType: 'parity_sync',
+        routerId: 'all_routers',
+        routerName: `Parity Sync (${results.length} routers)`,
+        outcome: 'parity',
+        elapsedSeconds: 0,
+        minLoiSeconds: 0,
+        missingTokens: [],
+        casingWarnings: [],
+        compliancePassed: schemaCompliantCount === results.length,
+        reason: `Synchronized ${results.length} router modules (${schemaCompliantCount} schema-compliant, ${reachableCount} upstream reachable).`,
+      });
+
+      return res.json({
+        ok: true,
+        parityVersion: '2026.2',
+        syncedCount: results.length,
+        schemaCompliantCount,
+        reachableCount,
+        checkedAt,
+        results,
+      });
+    } catch (err) {
+      return res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Parity sync failed.',
+      });
+    }
+  });
+
+  // Compliance & parity telemetry summary feed for Synced Primary Admins
+  app.get('/api/compliance/telemetry', (_req, res) => {
+    const blockedCount = complianceTelemetryLog.filter(
+      (e) => e.eventType === 'compliance_block'
+    ).length;
+    const passedCount = complianceTelemetryLog.filter(
+      (e) => e.eventType === 'compliance_pass'
+    ).length;
+    const paritySyncCount = complianceTelemetryLog.filter(
+      (e) => e.eventType === 'parity_sync'
+    ).length;
+    return res.json({
+      ok: true,
+      totalEvents: complianceTelemetryLog.length,
+      blockedCount,
+      passedCount,
+      paritySyncCount,
+      events: complianceTelemetryLog.slice(0, 100),
+      checkedAt: new Date().toISOString(),
+    });
   });
 
   // Bulk simultaneous callback test dispatcher

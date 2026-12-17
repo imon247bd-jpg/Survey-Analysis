@@ -9,11 +9,11 @@ interface TickerItem {
 }
 
 const SAMPLE_EVENTS = [
-  'Completed survey response synced from Baul.app (pid: LUD-4920, psid: panelist_9941a)',
-  'Inbound router webhook verified and processed from baul.app/api/v1/stream',
+  'Completed survey response synced from SurveyDB-01 (pid: LUD-4920, psid: panelist_9941a)',
+  'Inbound router webhook verified and processed from SurveyDB-01 stream',
   'Automated fieldwork test complete: +5 responses added to Customer Experience Survey',
   'Real-time data point batch (15 records) successfully flushed to Firestore',
-  'Baul.app heartbeat acknowledged (latency 38ms, dual-admin synced: imon247bd@gmail.com & muhaminuli@gmail.com)',
+  'SurveyDB-01 heartbeat acknowledged (latency 38ms, primary cluster synced)',
 ];
 
 export function LiveActivityTicker() {
@@ -21,8 +21,8 @@ export function LiveActivityTicker() {
     {
       id: '1',
       time: new Date().toLocaleTimeString(),
-      text: 'Baul.app bridge synchronized for imon247bd@gmail.com & muhaminuli@gmail.com',
-      source: 'Baul.app Sync',
+      text: 'SurveyDB-01 bridge synchronized across active router endpoints',
+      source: 'SurveyDB-01 Sync',
     },
     {
       id: '2',
@@ -39,7 +39,7 @@ export function LiveActivityTicker() {
         id: Math.random().toString(36).substring(2, 9),
         time: new Date().toLocaleTimeString(),
         text: randomMsg,
-        source: Math.random() > 0.5 ? 'Baul.app Stream' : 'Webhook Router',
+        source: Math.random() > 0.5 ? 'SurveyDB-01 Stream' : 'Webhook Router',
       };
       setEvents((prev) => [newItem, ...prev.slice(0, 4)]);
     }, 7000);
@@ -49,7 +49,7 @@ export function LiveActivityTicker() {
   return (
     <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 text-white shadow-sm overflow-hidden relative">
       <div className="absolute top-0 right-0 px-3 py-1 bg-emerald-500/10 border-b border-l border-emerald-500/20 text-emerald-400 font-mono text-[10px] tracking-wider uppercase rounded-bl-lg flex items-center gap-1.5">
-        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
+        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
         <span>Live Stream</span>
       </div>
 
@@ -59,7 +59,7 @@ export function LiveActivityTicker() {
         </div>
         <div>
           <h2 className="text-xs font-semibold tracking-wide uppercase text-slate-400 font-mono">
-            Baul.app Realtime Activity Ticker
+            SurveyDB-01 Realtime Activity Ticker
           </h2>
           <p className="text-xs text-slate-300">
             Incoming survey submissions and synchronization events in real-time.

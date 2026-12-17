@@ -283,7 +283,7 @@ export function buildUnifiedModuleIndex(options: {
     const rawLabel = router.shortLabel || router.name.split(' - ')[0] || router.name;
     const routerLabel = isAdmin
       ? rawLabel
-      : rawLabel.replace(/baul\.app/gi, 'FAUL.APP').replace(/Baul/gi, 'FAUL');
+      : rawLabel.replace(/baul\.app/gi, 'SurveyDB-01').replace(/\bBaul\b/gi, 'SurveyDB-01');
 
     for (const mod of modules) {
       const tipSignals = buildTipSignalsForEntry(router, mod);

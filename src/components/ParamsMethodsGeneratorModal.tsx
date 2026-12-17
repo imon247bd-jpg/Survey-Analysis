@@ -31,6 +31,7 @@ import {
   generateValueForParam,
   synthesizeParamsAndMethods,
 } from '../lib/paramsMethodsGenerator';
+import { sanitizeWhiteLabelText } from '../lib/routerCompliance';
 
 interface ParamsMethodsGeneratorModalProps {
   isOpen: boolean;
@@ -389,6 +390,8 @@ export function ParamsMethodsGeneratorModal({
 
   if (!isOpen) return null;
 
+  const directoryBrand = isAdmin ? 'baul.app' : 'SurveyDB-01';
+
   return (
     <div
       className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4"
@@ -406,11 +409,11 @@ export function ParamsMethodsGeneratorModal({
                 Params &amp; Methods Generator
               </h2>
               <span className="px-2 py-0.5 rounded bg-violet-500/20 border border-violet-500/35 font-mono text-[10px] text-violet-200">
-                {activeRouter.shortLabel || activeRouter.name} · {activeModule.name}
+                {sanitizeWhiteLabelText(activeRouter.shortLabel || activeRouter.name, isAdmin)} · {activeModule.name}
               </span>
             </div>
             <p className="text-xs text-slate-400">
-              Synthesize missing or disappeared IDs (survey_id, RISN, transaction_id, token, K2, supplier_code) across router methods &amp; macros, cross-checked with baul.app tips.
+              Synthesize missing or disappeared IDs (survey_id, RISN, transaction_id, token, K2, supplier_code) across router methods &amp; macros, cross-checked with {directoryBrand} tips.
             </p>
           </div>
 
@@ -425,14 +428,14 @@ export function ParamsMethodsGeneratorModal({
                   ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-200'
                   : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
               }`}
-              title="Automatically cross-check generated survey_id, RISN, transaction_id, and tokens against baul.app directory"
+              title={`Automatically cross-check generated survey_id, RISN, transaction_id, and tokens against ${directoryBrand} directory`}
             >
               <span
                 className={`w-2 h-2 rounded-full ${
                   autoCrossCheck ? 'bg-emerald-400' : 'bg-slate-500'
                 }`}
               />
-              <span>Auto baul.app: {autoCrossCheck ? 'ON' : 'OFF'}</span>
+              <span>Auto {directoryBrand}: {autoCrossCheck ? 'ON' : 'OFF'}</span>
             </button>
             {onOpenBaulDirectory && (
               <button
@@ -442,14 +445,14 @@ export function ParamsMethodsGeneratorModal({
                   onOpenBaulDirectory({
                     query: generated.reconstructedInputUrl,
                     provider: activeRouter.provider,
-                    sourceContextLabel: `Params & Methods (${activeRouter.shortLabel || activeRouter.name})`,
+                    sourceContextLabel: `Params & Methods (${sanitizeWhiteLabelText(activeRouter.shortLabel || activeRouter.name, isAdmin)})`,
                   });
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-emerald-400 text-xs font-semibold text-slate-100 cursor-pointer whitespace-nowrap"
-                title="Open Look into baul.app search directory pre-loaded with generated URL & tips"
+                title={`Open Look into ${directoryBrand} search directory pre-loaded with generated URL & tips`}
               >
                 <Search className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Open in baul.app Directory</span>
+                <span>Open in {directoryBrand} Directory</span>
               </button>
             )}
             <button
@@ -459,7 +462,7 @@ export function ParamsMethodsGeneratorModal({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/25 border border-emerald-500/45 hover:bg-emerald-600/35 text-xs font-semibold text-emerald-200 cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
               <Globe className={`w-3.5 h-3.5 ${liveCrossChecking ? 'animate-spin' : ''}`} />
-              <span>{liveCrossChecking ? 'Cross-Checking...' : 'Cross-Check baul.app Live'}</span>
+              <span>{liveCrossChecking ? 'Cross-Checking...' : `Cross-Check ${directoryBrand} Live`}</span>
             </button>
             <button
               type="button"
@@ -941,12 +944,12 @@ export function ParamsMethodsGeneratorModal({
               </div>
             </div>
 
-            {/* baul.app Directory Cross-Check Panel */}
+            {/* Directory Cross-Check Panel */}
             <div className="rounded-xl bg-[#07151a]/60 border border-emerald-500/30 p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-display text-xs font-bold text-emerald-200 flex items-center gap-1.5">
                   <Globe className={`w-3.5 h-3.5 text-emerald-400 ${liveCrossChecking ? 'animate-spin' : ''}`} />
-                  <span>baul.app Directory Cross-Check</span>
+                  <span>{directoryBrand} Directory Cross-Check</span>
                   {liveCrossChecking && (
                     <span className="font-mono text-[10px] text-sky-300 font-normal">
                       Syncing...
@@ -959,7 +962,7 @@ export function ParamsMethodsGeneratorModal({
                       { id: 'tips_check', label: 'Tips & WHAT TO CHECK' },
                       { id: 'flow_example', label: 'QUICK FLOW & URL EXAMPLE' },
                       { id: 'extract_macros', label: 'How to extract' },
-                      { id: 'baul_dir', label: `baul.app Matches (${generated.baulDirectoryMatches.length})` },
+                      { id: 'baul_dir', label: `${directoryBrand} Matches (${generated.baulDirectoryMatches.length})` },
                     ] as const
                   ).map((t) => (
                     <button
@@ -1006,7 +1009,7 @@ export function ParamsMethodsGeneratorModal({
                             ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-200'
                             : 'bg-amber-500/15 border-amber-500/35 text-amber-200'
                         }`}
-                        title={`${cov.key}=${cov.value} (${cov.matchedRoutersCount} baul.app matches)`}
+                        title={`${cov.key}=${cov.value} (${cov.matchedRoutersCount} ${directoryBrand} matches)`}
                       >
                         <span>{cov.key}</span>
                         <span className="opacity-80">
@@ -1135,7 +1138,7 @@ export function ParamsMethodsGeneratorModal({
                       {liveBaulStatus.probes.map((p) => (
                         <div key={p.url} className="flex items-center gap-1.5 text-[10px] text-slate-300">
                           <Activity className="w-3 h-3 text-emerald-400" />
-                          <span className="truncate">{p.url}</span>
+                          <span className="truncate">{sanitizeWhiteLabelText(p.url, isAdmin)}</span>
                           <span className="text-emerald-300 shrink-0">
                             HTTP {p.httpStatus || 'ERR'} ({p.latencyMs}ms)
                           </span>
@@ -1151,13 +1154,13 @@ export function ParamsMethodsGeneratorModal({
                     >
                       <div className="min-w-0">
                         <div className="font-semibold text-white truncate">
-                          {m.routerLabel} · <span className="text-amber-300">{m.module.name}</span>
+                          {sanitizeWhiteLabelText(m.routerLabel, isAdmin)} · <span className="text-amber-300">{m.module.name}</span>
                         </div>
                         <div className="font-mono text-[10px] text-emerald-300 truncate">
                           {m.matchReasons.join(' · ')}
                         </div>
                         <div className="font-mono text-[10px] text-slate-400 truncate">
-                          {m.baulModuleUrl}
+                          {isAdmin ? m.baulModuleUrl : `SurveyDB-01 · ${(m.router.routerCode || m.router.id).toUpperCase()}`}
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -1165,7 +1168,7 @@ export function ParamsMethodsGeneratorModal({
                           type="button"
                           onClick={() => setInboundText(m.module.exampleUrl)}
                           className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-sky-200 text-[10px] font-medium cursor-pointer"
-                          title="Load this matched baul.app example URL into Inbound Input to cross-check & repair missing IDs"
+                          title={`Load this matched ${directoryBrand} example URL into Inbound Input to cross-check & repair missing IDs`}
                         >
                           Use Example
                         </button>

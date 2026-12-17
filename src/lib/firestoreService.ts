@@ -22,6 +22,8 @@ import {
   type AuthorizedDomainCategory,
   type AuthorizedDomainDoc,
   type AuthorizedDomainStatus,
+  type ComplianceEventDoc,
+  type ComplianceEventType,
   type DataSourceDoc,
   type DataSourceStatus,
   type HostingConnectionDoc,
@@ -2228,4 +2230,87 @@ export async function deleteHostingConnection(connectionId: string): Promise<voi
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+export async function logComplianceEvent(
+  uid: string,
+  input: {
+    eventType: ComplianceEventType;
+    routerId: string;
+    routerName: string;
+    outcome: 'complete' | 'terminate' | 'quotafull' | 'security' | 'parity';
+    actorEmail?: string;
+    elapsedSeconds?: number;
+    minLoiSeconds?: number;
+    missingTokens?: string[];
+    casingWarnings?: string[];
+    compliancePassed: boolean;
+    reason: string;
+  }
+): Promise<ComplianceEventDoc | null> {
+  if (!uid) return null;
+  const eventId = makeSafeId('cmp');
+  const path = `complianceEvents/${eventId}`;
+
+  const cleanMissing = Array.isArray(input.missingTokens)
+    ? input.missingTokens
+        .slice(0, 15)
+        .map((t) => clampStr(String(t), 64))
+        .filter(Boolean)
+    : [];
+  const cleanCasing = Array.isArray(input.casingWarnings)
+    ? input.casingWarnings
+        .slice(0, 15)
+        .map((w) => clampStr(String(w), 120))
+        .filter(Boolean)
+    : [];
+
+  const payload: ComplianceEventDoc = {
+    id: eventId,
+    eventType: input.eventType,
+    routerId: clampStr(input.routerId || 'unknown', 100) || 'unknown',
+    routerName: clampStr(input.routerName || 'Router Module', 140) || 'Router Module',
+    outcome: input.outcome,
+    actorUid: clampStr(uid, 128),
+    actorEmail: clampStr(input.actorEmail || '', 200),
+    elapsedSeconds: Math.max(0, Math.min(86400, Math.round(Number(input.elapsedSeconds || 0)))),
+    minLoiSeconds: Math.max(0, Math.min(3600, Math.round(Number(input.minLoiSeconds || 0)))),
+    missingTokens: cleanMissing,
+    casingWarnings: cleanCasing,
+    compliancePassed: Boolean(input.compliancePassed),
+    reason: clampStr(input.reason || '', 300),
+    createdAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'complianceEvents', eventId), payload);
+    return payload;
+  } catch (error) {
+    // Non-fatal if user lacks verified email; log diagnostic warning instead of crashing QA session
+    console.warn(`Compliance event write skipped (${path}):`, error);
+    return null;
+  }
+}
+
+export function subscribeComplianceEvents(
+  isAdmin: boolean,
+  onChange: (events: ComplianceEventDoc[]) => void
+): () => void {
+  if (!isAdmin) {
+    onChange([]);
+    return () => {};
+  }
+  const path = 'complianceEvents';
+  const q = query(collection(db, 'complianceEvents'), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as ComplianceEventDoc)
+        .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+      onChange(list);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
 

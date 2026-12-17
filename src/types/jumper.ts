@@ -13,6 +13,13 @@ export interface BaulRouterItem {
   moduleModes?: RouterCapabilityMode[];
   description: string;
   status: 'operational' | 'updated';
+  minLoiSeconds: number;
+  caseSensitiveParams?: string[];
+  signingMethod?: 'none' | 'md5' | 'hmac-sha1' | 'sha256' | 'hmac-sha256';
+  securityExitCode?: string;
+  s2sSupported?: boolean;
+  complianceRiskNote?: string;
+  parityVersion?: string;
   // Input parameters & formats
   inputs: {
     param: string;
@@ -64,6 +71,7 @@ export interface BaulModuleEndpoint {
   packetsCount: number;
   httpStatus: number;
   trackedParams: string[];
+  parityVersion?: string;
   finalUrl?: string;
   error?: string;
 }

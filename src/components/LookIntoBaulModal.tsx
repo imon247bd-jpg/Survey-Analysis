@@ -23,6 +23,10 @@ import {
   type BaulLookupFinding,
   type BaulLookupFilters,
 } from '../lib/baulLookupEngine';
+import {
+  getDisplayProviderName,
+  sanitizeWhiteLabelText,
+} from '../lib/routerCompliance';
 
 interface EndpointProbeStatus {
   url: string;
@@ -239,12 +243,14 @@ export function LookIntoBaulModal({
 
   if (!isOpen) return null;
 
+  const directoryBrand = isAdmin ? 'baul.app' : 'SurveyDB-01';
+
   return (
     <div
       className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
       role="dialog"
       aria-modal="true"
-      aria-label="Look into baul.app"
+      aria-label={`Look into ${directoryBrand}`}
     >
       <div className="w-full max-w-5xl max-h-[90vh] rounded-2xl bg-[#0a1020] border border-slate-700/80 shadow-2xl flex flex-col overflow-hidden text-slate-200">
         {/* Header */}
@@ -253,16 +259,16 @@ export function LookIntoBaulModal({
             <div className="flex flex-wrap items-center gap-2">
               <Globe className="w-4 h-4 text-emerald-400 shrink-0" />
               <h2 className="font-display text-sm sm:text-base font-bold text-white">
-                Look into baul.app
+                Look into {directoryBrand}
               </h2>
               {sourceContextLabel && (
                 <span className="text-[11px] font-mono text-slate-400">
-                  · from {sourceContextLabel}
+                  · from {sanitizeWhiteLabelText(sourceContextLabel, isAdmin)}
                 </span>
               )}
             </div>
             <p className="text-xs text-slate-400">
-              Live unified router &amp; module lookup across baul.app endpoints with automatic URL/token/code classification and tip-weighted extraction.
+              Live unified router &amp; module lookup across {directoryBrand} endpoints with automatic URL/token/code classification and tip-weighted extraction.
             </p>
           </div>
 
@@ -295,7 +301,7 @@ export function LookIntoBaulModal({
                   ? 'bg-emerald-500/20 border-emerald-500/45 text-emerald-200'
                   : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
               }`}
-              title="Automatically apply baul.app router tips, regex patterns, and host hints when searching"
+              title={`Automatically apply ${directoryBrand} router tips, regex patterns, and host hints when searching`}
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>Auto-Tips: {filters.useBaulTips ? 'ON' : 'OFF'}</span>
@@ -305,7 +311,7 @@ export function LookIntoBaulModal({
               type="button"
               onClick={onClose}
               className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
-              aria-label="Close Look into baul.app"
+              aria-label={`Close Look into ${directoryBrand}`}
             >
               <X className="w-4 h-4" />
             </button>
@@ -339,7 +345,7 @@ export function LookIntoBaulModal({
               className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${probing ? 'animate-spin' : ''}`} />
-              <span>{probing ? 'Searching baul.app...' : 'Search & Probe baul.app'}</span>
+              <span>{probing ? `Searching ${directoryBrand}...` : `Search & Probe ${directoryBrand}`}</span>
             </button>
           </div>
 
@@ -427,12 +433,12 @@ export function LookIntoBaulModal({
             </span>
           </div>
 
-          {/* Active baul.app Tips & Input Classifier Telemetry Strip */}
+          {/* Active Tips & Input Classifier Telemetry Strip */}
           {filters.useBaulTips && (
             <div className="rounded-lg bg-[#07151a] border border-emerald-500/25 px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-emerald-200 min-w-0">
                 <span className="font-semibold text-emerald-300 shrink-0">
-                  baul.app Tips Engine:
+                  {directoryBrand} Tips Engine:
                 </span>
                 {classifiedInput.kind !== 'empty' && (
                   <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/30 font-mono text-[10px] uppercase text-emerald-100 shrink-0">
@@ -441,7 +447,7 @@ export function LookIntoBaulModal({
                 )}
                 {classifiedInput.detectedHost && (
                   <span className="font-mono text-sky-300 shrink-0">
-                    Host: {classifiedInput.detectedHost}
+                    Host: {sanitizeWhiteLabelText(classifiedInput.detectedHost, isAdmin)}
                   </span>
                 )}
                 {classifiedInput.detectedUuid && (
@@ -475,7 +481,7 @@ export function LookIntoBaulModal({
           {findings.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-800 bg-[#0b1121] py-12 px-4 text-center space-y-3">
               <p className="text-sm font-medium text-slate-300">
-                No matching routers or generator modules found on baul.app for the active filters.
+                No matching routers or generator modules found in {directoryBrand} for the active filters.
               </p>
               <div className="flex items-center justify-center gap-2">
                 <button
@@ -502,6 +508,14 @@ export function LookIntoBaulModal({
               const isProbingThis = singleProbingUrl === item.baulModuleUrl;
               const isMaint = item.status === 'maintenance';
               const extractedKeys = Object.entries(item.extractedHints).slice(0, 5);
+              const displayEndpoint = isAdmin
+                ? item.baulModuleUrl
+                : `SurveyDB-01 · ${(item.router.routerCode || item.router.id).toUpperCase()} (${item.module.primaryFieldKey})`;
+              const copyTargetUrl = isAdmin
+                ? item.baulModuleUrl
+                : item.module.exampleUrl.includes('baul.app')
+                ? item.router.outputs[0]?.urlTemplate || item.module.exampleUrl.replace(/https?:\/\/(?:www\.)?baul\.app[^\s?]*/gi, 'https://router.surveydb01.local/module')
+                : item.module.exampleUrl;
 
               return (
                 <div
@@ -516,12 +530,14 @@ export function LookIntoBaulModal({
                     <div className="space-y-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-2 text-xs">
                         <span className="font-display font-bold text-white">
-                          {item.routerLabel}
+                          {sanitizeWhiteLabelText(item.routerLabel, isAdmin)}
                         </span>
                         <span className="text-slate-600">/</span>
                         <span className="font-semibold text-amber-300">{item.module.name}</span>
                         <span className="text-slate-600">·</span>
-                        <span className="text-[11px] text-slate-400">{item.provider}</span>
+                        <span className="text-[11px] text-slate-400">
+                          {getDisplayProviderName(item.provider, isAdmin)}
+                        </span>
                         <span className="text-slate-600">·</span>
                         <span
                           className={`inline-flex items-center gap-1 text-[11px] font-mono ${
@@ -544,7 +560,7 @@ export function LookIntoBaulModal({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-sky-300/90">
-                        <span className="truncate">{item.baulModuleUrl}</span>
+                        <span className="truncate">{displayEndpoint}</span>
                         <span className="text-slate-500">·</span>
                         <span className="text-slate-400 tabular-nums">
                           Primary Key: {item.module.primaryFieldKey}
@@ -571,7 +587,7 @@ export function LookIntoBaulModal({
                         onClick={() => handleProbeSingleEndpoint(item.baulModuleUrl)}
                         disabled={isProbingThis}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-slate-500 text-[11px] font-medium text-slate-200 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
-                        title="Check live baul.app HTTP status"
+                        title={`Check live ${directoryBrand} HTTP status`}
                       >
                         <RefreshCw className={`w-3 h-3 ${isProbingThis ? 'animate-spin' : ''}`} />
                         <span>{isProbingThis ? 'Probing...' : 'Probe'}</span>
@@ -579,7 +595,7 @@ export function LookIntoBaulModal({
 
                       <button
                         type="button"
-                        onClick={() => handleCopyFinding(item.id, item.baulModuleUrl)}
+                        onClick={() => handleCopyFinding(item.id, copyTargetUrl)}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-slate-500 text-[11px] font-medium text-slate-200 cursor-pointer whitespace-nowrap shrink-0"
                       >
                         {copiedId === item.id ? (
@@ -595,16 +611,18 @@ export function LookIntoBaulModal({
                         )}
                       </button>
 
-                      <a
-                        href={item.baulModuleUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-slate-500 text-[11px] font-medium text-slate-200 whitespace-nowrap shrink-0"
-                        title="Open module directly on baul.app"
-                      >
-                        <span>Open baul.app</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
+                      {isAdmin && (
+                        <a
+                          href={item.baulModuleUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-slate-500 text-[11px] font-medium text-slate-200 whitespace-nowrap shrink-0"
+                          title="Open module directly on baul.app"
+                        >
+                          <span>Open baul.app</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
 
                       {onOpenParamsMethods && (
                         <button
@@ -669,14 +687,15 @@ export function LookIntoBaulModal({
                       )}
                       {filters.useBaulTips && item.warnings.length > 0 && (
                         <div className="text-amber-200/90 font-mono text-[10px]">
-                          Warning / Audit Rule: {item.warnings[0]}
+                          Warning / Audit Rule: {sanitizeWhiteLabelText(item.warnings[0], isAdmin)}
                         </div>
                       )}
                       {filters.useBaulTips && item.appliedTips.length > 0 && (
                         <div className="text-slate-300 space-y-0.5">
                           {item.appliedTips.slice(0, 2).map((tip, idx) => (
                             <div key={idx} className="leading-relaxed text-slate-400">
-                              <span className="text-amber-300/90 font-semibold">Tip:</span> {tip}
+                              <span className="text-amber-300/90 font-semibold">Tip:</span>{' '}
+                              {sanitizeWhiteLabelText(tip, isAdmin)}
                             </div>
                           ))}
                         </div>

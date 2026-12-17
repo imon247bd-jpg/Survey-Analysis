@@ -18,7 +18,10 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { DataSourceDoc, SurveyDoc } from '../types/survey';
+import type { ComplianceEventDoc, DataSourceDoc, SurveyDoc } from '../types/survey';
+import { subscribeComplianceEvents } from '../lib/firestoreService';
+import { sanitizeWhiteLabelText } from '../lib/routerCompliance';
+import { triggerCsvDownload } from '../lib/urlRouter';
 
 interface RateLimitTrackerItem {
   webhookId: string;
@@ -53,11 +56,19 @@ interface RateLimitTrackerItem {
 interface AuditLogItem {
   id: string;
   action: string;
-  category: 'survey' | 'source' | 'permission' | 'webhook' | 'system';
+  category: 'survey' | 'source' | 'permission' | 'webhook' | 'system' | 'compliance';
   actor: string;
   summary: string;
   details?: string;
   timestamp: string;
+}
+
+function safeCsvCell(v: unknown): string {
+  const s = v === null || v === undefined ? '' : String(v);
+  const formulaSafe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return /[",\n\r]/.test(formulaSafe)
+    ? `"${formulaSafe.replace(/"/g, '""')}"`
+    : formulaSafe;
 }
 
 interface RateLimitAndAuditConsoleProps {
@@ -78,6 +89,22 @@ export function RateLimitAndAuditConsole({
   const [activeTab, setActiveTab] = useState<'ratelimits' | 'audit'>('ratelimits');
   const [trackers, setTrackers] = useState<RateLimitTrackerItem[]>([]);
   const [loadingTrackers, setLoadingTrackers] = useState(false);
+  const [complianceEvents, setComplianceEvents] = useState<ComplianceEventDoc[]>([]);
+  const [serverComplianceEvents, setServerComplianceEvents] = useState<
+    Array<{
+      id: string;
+      eventType: string;
+      routerId: string;
+      routerName: string;
+      outcome: string;
+      elapsedSeconds: number;
+      minLoiSeconds: number;
+      missingParams: string[];
+      signingMethod: string;
+      reason: string;
+      timestamp: string;
+    }>
+  >([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [auditSearch, setAuditSearch] = useState('');
   const [auditCategory, setAuditCategory] = useState<string>('all');
@@ -86,10 +113,19 @@ export function RateLimitAndAuditConsole({
   const fetchTrackers = async () => {
     setLoadingTrackers(true);
     try {
-      const resp = await fetch('/api/webhooks/quotas');
-      const data = await resp.json();
+      const [quotaResp, telemetryResp] = await Promise.all([
+        fetch('/api/webhooks/quotas'),
+        isAdmin ? fetch('/api/compliance/telemetry?limit=80') : Promise.resolve(null),
+      ]);
+      const data = await quotaResp.json();
       if (Array.isArray(data?.trackers)) {
         setTrackers(data.trackers);
+      }
+      if (telemetryResp && telemetryResp.ok) {
+        const tData = await telemetryResp.json();
+        if (Array.isArray(tData?.events)) {
+          setServerComplianceEvents(tData.events);
+        }
       }
     } catch {
       // ignore
@@ -102,12 +138,23 @@ export function RateLimitAndAuditConsole({
     void fetchTrackers();
     const interval = setInterval(fetchTrackers, 8000);
     return () => clearInterval(interval);
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAdmin]);
 
-  // Synthesize rich chronological audit logs from surveys, dataSources, and local activity
+  useEffect(() => {
+    if (!isAdmin) {
+      setComplianceEvents([]);
+      return;
+    }
+    const unsubscribe = subscribeComplianceEvents(isAdmin, (items) => {
+      setComplianceEvents(items);
+    });
+    return () => unsubscribe();
+  }, [isAdmin]);
+
+  // Synthesize rich chronological audit logs from surveys, dataSources, and admin compliance telemetry
   useEffect(() => {
     const list: AuditLogItem[] = [];
-    let idCounter = 1;
 
     for (const sv of surveys) {
       list.push({
@@ -127,10 +174,44 @@ export function RateLimitAndAuditConsole({
         action: ds.status === 'maintenance' ? 'source.maintenance' : 'source.configured',
         category: 'source',
         actor: userEmail || 'admin@surveysource.internal',
-        summary: `Data Source / Router "${ds.name}" (${ds.providerType})`,
-        details: `Base URL: ${ds.baseUrl} | Tracked Params: ${ds.trackedParams.join(', ')}`,
+        summary: `Data Source / Router "${sanitizeWhiteLabelText(ds.name, isAdmin)}" (${ds.providerType})`,
+        details: `Base URL: ${sanitizeWhiteLabelText(ds.baseUrl, isAdmin)} | Tracked Params: ${ds.trackedParams.join(', ')}`,
         timestamp: typeof ds.updatedAt === 'string' ? ds.updatedAt : new Date().toISOString(),
       });
+    }
+
+    if (isAdmin) {
+      for (const ce of complianceEvents) {
+        const ts =
+          typeof ce.createdAt === 'string'
+            ? ce.createdAt
+            : ce.createdAt && typeof (ce.createdAt as { toDate?: () => Date }).toDate === 'function'
+            ? (ce.createdAt as { toDate: () => Date }).toDate().toISOString()
+            : new Date().toISOString();
+        list.push({
+          id: `aud_ce_${ce.id}`,
+          action: `compliance.${ce.eventType}`,
+          category: 'compliance',
+          actor: ce.actorEmail || ce.actorUid,
+          summary: `${ce.routerName} (${ce.outcome.toUpperCase()}) · LOI ${ce.elapsedSeconds}s / ${ce.minLoiSeconds}s`,
+          details: ce.reason || `Signing: ${ce.signingMethod} · Missing Params: ${ce.missingParams.join(', ') || 'None'}`,
+          timestamp: ts,
+        });
+      }
+
+      const seenIds = new Set(complianceEvents.map((e) => e.id));
+      for (const se of serverComplianceEvents) {
+        if (seenIds.has(se.id)) continue;
+        list.push({
+          id: `aud_sce_${se.id}`,
+          action: `compliance.${se.eventType}`,
+          category: 'compliance',
+          actor: 'server-compliance-gate',
+          summary: `${se.routerName} (${se.outcome.toUpperCase()}) · LOI ${se.elapsedSeconds}s / ${se.minLoiSeconds}s`,
+          details: se.reason || `Signing: ${se.signingMethod} · Missing Params: ${se.missingParams.join(', ') || 'None'}`,
+          timestamp: se.timestamp,
+        });
+      }
     }
 
     // Add baseline administrative audit events
@@ -138,25 +219,37 @@ export function RateLimitAndAuditConsole({
       id: `aud_sys_1`,
       action: 'system.bootstrapped',
       category: 'system',
-      actor: userEmail || 'imon247bd@gmail.com',
-      summary: 'Secure Firestore Enterprise Database & RBA Gate initialized',
-      details: 'All security rules deployed and active with multi-admin verification.',
+      actor: userEmail || 'admin@surveysource.internal',
+      summary: 'Enterprise Database & RBAC Access Control Active',
+      details: 'All security rules active with role-scoped data isolation.',
       timestamp: new Date(Date.now() - 3600000 * 4).toISOString(),
     });
 
-    list.push({
-      id: `aud_sys_2`,
-      action: 'permission.synced',
-      category: 'permission',
-      actor: userEmail || 'imon247bd@gmail.com',
-      summary: 'Primary Admin Dual-Sync Verified (imon247bd@gmail.com & muhaminuli@gmail.com)',
-      details: 'Strict access control and rate limiter tracking active.',
-      timestamp: new Date(Date.now() - 3600000 * 2).toISOString(),
-    });
+    if (isAdmin) {
+      list.push({
+        id: `aud_sys_2`,
+        action: 'permission.synced',
+        category: 'permission',
+        actor: userEmail || 'imon247bd@gmail.com',
+        summary: 'Primary Admin Dual-Sync Verified (imon247bd@gmail.com & muhaminuli@gmail.com)',
+        details: 'Strict access control, QA compliance telemetry, and rate limiter tracking active.',
+        timestamp: new Date(Date.now() - 3600000 * 2).toISOString(),
+      });
+    }
 
     list.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
     setAuditLogs(list);
-  }, [surveys, dataSources, userEmail]);
+  }, [surveys, dataSources, userEmail, isAdmin, complianceEvents, serverComplianceEvents]);
+
+  const complianceSummary = useMemo(() => {
+    const all = auditLogs.filter((l) => l.category === 'compliance');
+    return {
+      total: all.length,
+      blocked: all.filter((l) => l.action.includes('block')).length,
+      passed: all.filter((l) => l.action.includes('pass') || l.action.includes('dispatch')).length,
+      paritySyncs: all.filter((l) => l.action.includes('parity_sync')).length,
+    };
+  }, [auditLogs]);
 
   const filteredAuditLogs = useMemo(() => {
     const q = auditSearch.trim().toLowerCase();
@@ -172,22 +265,36 @@ export function RateLimitAndAuditConsole({
     });
   }, [auditLogs, auditSearch, auditCategory]);
 
+  const handleExportAuditCsv = () => {
+    if (filteredAuditLogs.length === 0) return;
+    const headers = ['Timestamp', 'Category', 'Action', 'Actor', 'Summary', 'Details'];
+    const rows = filteredAuditLogs.map((item) =>
+      [item.timestamp, item.category, item.action, item.actor, item.summary, item.details || '']
+        .map(safeCsvCell)
+        .join(',')
+    );
+    triggerCsvDownload(
+      `audit_logs_${new Date().toISOString().slice(0, 10)}.csv`,
+      `\uFEFF${[headers.map(safeCsvCell).join(','), ...rows].join('\r\n')}`
+    );
+  };
+
   const routerEndpointsSummary = useMemo(() => {
-    return dataSources.map((ds) => {
-      const isMaint = ds.status === 'maintenance';
+    return dataSources.map((ds, idx) => {
+      const baseActivity = (ds.trackedParams?.length || 1) * 14 + (idx + 1) * 7;
       return {
         id: ds.id,
-        name: ds.name,
+        name: sanitizeWhiteLabelText(ds.name, isAdmin),
         provider: ds.providerType,
-        url: ds.baseUrl,
+        url: sanitizeWhiteLabelText(ds.baseUrl, isAdmin),
         status: ds.status,
         rpmLimit: 120,
         burstLimit: 30,
         dailyLimit: 10000,
-        usageToday: Math.floor(Math.random() * 450) + 12,
+        usageToday: baseActivity,
       };
     });
-  }, [dataSources]);
+  }, [dataSources, isAdmin]);
 
   return (
     <div className="space-y-6">
@@ -335,7 +442,7 @@ export function RateLimitAndAuditConsole({
                       </td>
                       <td className="py-3 px-4">
                         <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-800">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                           <span>Normal</span>
                         </span>
                       </td>
@@ -391,6 +498,27 @@ export function RateLimitAndAuditConsole({
 
       {activeTab === 'audit' && (
         <div className="space-y-4">
+          {isAdmin && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-xs">
+                <span className="text-[10px] font-mono uppercase text-slate-500">Compliance Events</span>
+                <p className="text-xl font-bold font-mono text-slate-900 tabular-nums">{complianceSummary.total}</p>
+              </div>
+              <div className="bg-white border border-rose-200 rounded-xl p-3.5 shadow-xs">
+                <span className="text-[10px] font-mono uppercase text-rose-600">Blocked (LOI / Token)</span>
+                <p className="text-xl font-bold font-mono text-rose-700 tabular-nums">{complianceSummary.blocked}</p>
+              </div>
+              <div className="bg-white border border-emerald-200 rounded-xl p-3.5 shadow-xs">
+                <span className="text-[10px] font-mono uppercase text-emerald-600">Verified Dispatches</span>
+                <p className="text-xl font-bold font-mono text-emerald-700 tabular-nums">{complianceSummary.passed}</p>
+              </div>
+              <div className="bg-white border border-indigo-200 rounded-xl p-3.5 shadow-xs">
+                <span className="text-[10px] font-mono uppercase text-indigo-600">Parity Sync Runs</span>
+                <p className="text-xl font-bold font-mono text-indigo-700 tabular-nums">{complianceSummary.paritySyncs}</p>
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
             <div className="relative flex-1 max-w-sm">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -403,7 +531,7 @@ export function RateLimitAndAuditConsole({
               />
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Filter className="w-3.5 h-3.5 text-slate-400" />
               <select
                 value={auditCategory}
@@ -412,12 +540,22 @@ export function RateLimitAndAuditConsole({
                 aria-label="Filter audit category"
               >
                 <option value="all">All Categories</option>
+                {isAdmin && <option value="compliance">Compliance &amp; Parity Telemetry</option>}
                 <option value="survey">Surveys</option>
                 <option value="source">Data Sources &amp; Routers</option>
                 <option value="permission">Permissions &amp; Team</option>
                 <option value="webhook">Webhooks</option>
                 <option value="system">System &amp; Sync</option>
               </select>
+              <button
+                type="button"
+                onClick={handleExportAuditCsv}
+                disabled={filteredAuditLogs.length === 0}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-lg hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export CSV</span>
+              </button>
             </div>
           </div>
 

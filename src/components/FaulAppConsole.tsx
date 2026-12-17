@@ -107,6 +107,12 @@ import {
   generateValueForParam,
   synthesizeParamsAndMethods,
 } from '../lib/paramsMethodsGenerator';
+import {
+  evaluateRouterCompliance,
+  extractRawQueryKeys,
+  sanitizeWhiteLabelText,
+} from '../lib/routerCompliance';
+import { logComplianceEvent } from '../lib/firestoreService';
 
 interface ImportSourcePayload {
   id?: string;
@@ -249,8 +255,7 @@ function getDarkVisual(id: string): DarkRouterVisual {
 
 function cleanLabel(router: BaulRouterItem, isAdmin: boolean): string {
   const raw = router.shortLabel || router.name.split(' - ')[0] || router.name;
-  if (isAdmin) return raw;
-  return raw.replace(/baul\.app/gi, 'FAUL.APP').replace(/Baul/gi, 'FAUL');
+  return sanitizeWhiteLabelText(raw, isAdmin);
 }
 
 function mapProviderType(provider: string): ProviderType {
@@ -292,8 +297,15 @@ export function FaulAppConsole({
   onOpenTeamRoles,
   onSignOut,
 }: FaulAppConsoleProps) {
-  // All 33 routers (including INICIO, CINT3 / Enrutadores Adicionales, and JUMPERS INTERNOS) cleanly available under FAUL.APP
-  const visibleRouters = useMemo(() => BAUL_ROUTER_MODULES, []);
+  const directoryBrand = isAdmin ? 'baul.app' : 'SurveyDB-01';
+  const appBrandLabel = isAdmin ? 'FAUL.APP' : 'SurveyDB-01';
+  const visibleRouters = useMemo(
+    () =>
+      isAdmin
+        ? BAUL_ROUTER_MODULES
+        : BAUL_ROUTER_MODULES.filter((r) => r.id !== 'baul_inicio'),
+    [isAdmin]
+  );
 
   // Preferences persisted in localStorage
   const [defaultStartView, setDefaultStartView] = useState<'workspace' | 'modules'>(() => {
@@ -441,7 +453,7 @@ export function FaulAppConsole({
       initialStatus: opts?.status ?? 'ALL',
       initialScope: opts?.scope ?? 'all',
       initialMode: opts?.mode ?? 'ALL',
-      sourceContextLabel: opts?.sourceContextLabel ?? 'FAUL.APP',
+      sourceContextLabel: opts?.sourceContextLabel ?? appBrandLabel,
     });
   };
 
@@ -451,11 +463,12 @@ export function FaulAppConsole({
     setViewMode('workspace');
     setRecentRouterId(finding.router.id);
     setManualFieldValues({});
+    setSessionElapsedSeconds(0);
     if (queryOrToken && queryOrToken.trim()) {
       handleJumperInputChange(queryOrToken.trim());
     }
     setSavedNotice(
-      `Applied baul.app finding "${finding.routerLabel} · ${finding.module.name}" with baul.app tips.`
+      `Applied ${directoryBrand} finding "${sanitizeWhiteLabelText(finding.routerLabel, isAdmin)} · ${finding.module.name}" with ${directoryBrand} tips.`
     );
     setTimeout(() => setSavedNotice(null), 3500);
   };
@@ -633,6 +646,22 @@ export function FaulAppConsole({
   const [savingToDb, setSavingToDb] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
+  // QA Compliance Session Timer & Parity Sync
+  const [sessionElapsedSeconds, setSessionElapsedSeconds] = useState(0);
+  const [paritySyncing, setParitySyncing] = useState(false);
+  const [paritySyncSummary, setParitySyncSummary] = useState<{
+    syncedCount: number;
+    parityVersion: string;
+    syncedAt: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setSessionElapsedSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
   // Footer & Utility Drawers
   const [activeModal, setActiveModal] = useState<
     null | 'announcements' | 'chat' | 'tutorials' | 'support' | 'settings' | 'history'
@@ -726,6 +755,7 @@ export function FaulAppConsole({
     setDiscoveredExitUrls([]);
     setDispatchState({});
     setCryptoResult(null);
+    setSessionElapsedSeconds(0);
     setRouterMenuOpen(false);
     setModuleMenuOpen(false);
   };
@@ -737,6 +767,7 @@ export function FaulAppConsole({
     setDiscoveredExitUrls([]);
     setDispatchState({});
     setCryptoResult(null);
+    setSessionElapsedSeconds(0);
     setModuleMenuOpen(false);
   };
 
@@ -755,6 +786,94 @@ export function FaulAppConsole({
     });
     return map;
   }, [customExtraParams]);
+
+  const complianceEval = useMemo(() => {
+    const mergedParams = { ...extraParamsMap, ...extraction.extractedParams };
+    const rawKeys = Array.from(
+      new Set([
+        ...extractRawQueryKeys(jumperSearchInput),
+        ...Object.keys(mergedParams),
+      ])
+    );
+    const sigKey = activeModule.signatureFieldKey || 'hash';
+    const sigValue =
+      cryptoResult ||
+      manualFieldValues[sigKey] ||
+      mergedParams[sigKey] ||
+      mergedParams.hash ||
+      mergedParams.K2 ||
+      '';
+    return evaluateRouterCompliance({
+      router: selectedRouter,
+      elapsedSeconds: sessionElapsedSeconds,
+      extractedParams: mergedParams,
+      rawQueryKeys: rawKeys,
+      signatureValue: sigValue,
+    });
+  }, [
+    selectedRouter,
+    sessionElapsedSeconds,
+    extraParamsMap,
+    extraction.extractedParams,
+    jumperSearchInput,
+    activeModule.signatureFieldKey,
+    cryptoResult,
+    manualFieldValues,
+  ]);
+
+  const handleSyncAllRoutersParity = async () => {
+    if (!isAdmin || paritySyncing) return;
+    setParitySyncing(true);
+    try {
+      const payloadRouters = BAUL_ROUTER_MODULES.filter((r) => r.id !== 'baul_inicio').map((r) => ({
+        id: r.id,
+        code: r.routerCode || r.id,
+        minLoiSeconds: r.minLoiSeconds ?? 45,
+        signingMethod: r.signingMethod ?? 'none',
+        securityExitCode: r.securityExitCode ?? '30',
+        s2sSupported: Boolean(r.s2sSupported),
+        parityVersion: r.parityVersion ?? '2026.2',
+        outputsCount: r.outputs.length,
+      }));
+      const res = await fetch('/api/baul/parity-sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          routers: payloadRouters,
+          triggeredBy: user.email || user.uid,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        const syncedCount = data.syncedCount || payloadRouters.length;
+        const parityVersion = data.parityVersion || '2026.2';
+        setParitySyncSummary({
+          syncedCount,
+          parityVersion,
+          syncedAt: data.syncedAt || new Date().toISOString(),
+        });
+        setSavedNotice(
+          `Synchronized ${syncedCount} router schemas & callback specs (v${parityVersion}).`
+        );
+        setTimeout(() => setSavedNotice(null), 4000);
+        void logComplianceEvent(user.uid, {
+          actorEmail: user.email || '',
+          eventType: 'parity_sync',
+          routerId: 'all_routers',
+          routerName: `${syncedCount} Router Schemas`,
+          outcome: 'parity',
+          elapsedSeconds: sessionElapsedSeconds,
+          minLoiSeconds: 0,
+          missingParams: [],
+          signingMethod: 'multi',
+          enforcedBlock: false,
+          reason: `Synced ${syncedCount} upstream router modules (parity v${parityVersion}).`,
+        });
+      }
+    } finally {
+      setParitySyncing(false);
+    }
+  };
 
   const isParamsMethodsModuleActive = activeModule.id.endsWith('_params_methods_generator');
 
@@ -906,7 +1025,7 @@ export function FaulAppConsole({
       setJumperSearchInput(inlineGeneratorResult.reconstructedInputUrl);
     }
     setSavedNotice(
-      `Synthesized missing IDs & applied ${inlineEnabledMethods.length} method(s) with automated baul.app check.`
+      `Synthesized missing IDs & applied ${inlineEnabledMethods.length} method(s) with automated ${directoryBrand} check.`
     );
     setTimeout(() => setSavedNotice(null), 3200);
   };
@@ -1089,8 +1208,11 @@ export function FaulAppConsole({
 
   const handleJumperInputChange = (val: string) => {
     setJumperSearchInput(val);
-    if (autoInspectUrls && /^https?:\/\/[^\s]{10,}$/i.test(val.trim())) {
-      void handleInspectLiveUrl(val.trim());
+    if (/^https?:\/\/[^\s]{10,}$/i.test(val.trim())) {
+      setSessionElapsedSeconds(0);
+      if (autoInspectUrls) {
+        void handleInspectLiveUrl(val.trim());
+      }
     }
   };
 
@@ -1098,42 +1220,115 @@ export function FaulAppConsole({
     outcomeKey: 'complete' | 'terminate' | 'quotafull' | 'security',
     url: string
   ) => {
+    if (outcomeKey === 'complete' && !complianceEval.canDispatchComplete) {
+      const blockReason = complianceEval.blockReasons.join(' | ');
+      setDispatchState((prev) => ({
+        ...prev,
+        [outcomeKey]: {
+          loading: false,
+          outcome: outcomeKey,
+          verified: false,
+          httpStatus: 422,
+          latencyMs: 0,
+          snippet: `QA Gate Blocked: ${
+            complianceEval.blockReasons[0] || 'Minimum LOI / token checks not met'
+          }. Use Security Exit (${selectedRouter.securityExitCode || 'RIS=30'}).`,
+          error: blockReason,
+        },
+      }));
+      void logComplianceEvent(user.uid, {
+        actorEmail: user.email || '',
+        eventType: 'compliance_block',
+        routerId: selectedRouter.id,
+        routerName: routerTitle,
+        outcome: 'complete',
+        elapsedSeconds: sessionElapsedSeconds,
+        minLoiSeconds: complianceEval.minLoiSeconds,
+        missingParams: complianceEval.missingRequiredParams,
+        signingMethod: complianceEval.signingMethod,
+        enforcedBlock: true,
+        reason: blockReason,
+      });
+      return;
+    }
+
     setDispatchState((prev) => ({
       ...prev,
       [outcomeKey]: { loading: true, outcome: outcomeKey },
     }));
     try {
+      const requiredParamKeys = Array.from(
+        new Set([
+          activeModule.primaryFieldKey,
+          ...selectedRouter.inputs.filter((i) => i.required).map((i) => i.param),
+        ])
+      ).filter(Boolean);
+
       const res = await fetch('/api/routers/test-callback-dispatch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           callbackUrl: url,
           mode: 'both',
-          outcome: outcomeKey === 'security' ? 'terminate' : outcomeKey,
+          outcome: outcomeKey,
           respondentId:
             extraction.extractedParams[activeModule.primaryFieldKey] ||
             activeModule.exampleTokenValue,
           routerName: routerTitle,
           provider: selectedRouter.provider,
+          compliance: {
+            routerId: selectedRouter.id,
+            minLoiSeconds: complianceEval.minLoiSeconds,
+            elapsedSeconds: sessionElapsedSeconds,
+            requiredParams: requiredParamKeys,
+            caseSensitiveParams: Boolean(selectedRouter.caseSensitiveParams),
+            signingMethod: complianceEval.signingMethod,
+            enforceCompliance: true,
+            securityUrl: exitUrls.security,
+            securityCode: selectedRouter.securityExitCode || '30',
+          },
         }),
       });
       const data = await res.json();
       const httpCode = data.dispatch?.httpStatus || data.probe?.httpStatus || res.status;
+      const wasBlocked = Boolean(data.complianceBlocked);
+
       setDispatchState((prev) => ({
         ...prev,
         [outcomeKey]: {
           loading: false,
           outcome: outcomeKey,
-          verified: Boolean(data.verified),
+          verified: Boolean(data.verified) && !wasBlocked,
           httpStatus: httpCode,
           latencyMs: data.dispatch?.latencyMs || data.probe?.latencyMs || 0,
-          snippet:
-            data.dispatch?.responseSnippet ||
-            (data.verified ? 'Callback payload verified' : 'Check endpoint response'),
+          snippet: wasBlocked
+            ? data.complianceReport?.reasons?.[0] || 'Compliance gate blocked Complete callback'
+            : data.dispatch?.responseSnippet ||
+              (data.verified ? 'Callback payload verified' : 'Check endpoint response'),
           error: data.error,
         },
       }));
       recordHistoryEntry(httpCode);
+
+      void logComplianceEvent(user.uid, {
+        actorEmail: user.email || '',
+        eventType: wasBlocked
+          ? 'compliance_block'
+          : outcomeKey === 'complete'
+          ? 'compliance_pass'
+          : 'callback_dispatch',
+        routerId: selectedRouter.id,
+        routerName: routerTitle,
+        outcome: outcomeKey,
+        elapsedSeconds: sessionElapsedSeconds,
+        minLoiSeconds: complianceEval.minLoiSeconds,
+        missingParams: data.complianceReport?.missingParams || complianceEval.missingRequiredParams,
+        signingMethod: complianceEval.signingMethod,
+        enforcedBlock: wasBlocked,
+        reason: wasBlocked
+          ? (data.complianceReport?.reasons || []).join(' | ') || 'Server QA Gate rejected under-LOI or invalid payload'
+          : `Dispatched ${outcomeKey.toUpperCase()} callback (HTTP ${httpCode})`,
+      });
     } catch (err) {
       setDispatchState((prev) => ({
         ...prev,
@@ -1172,9 +1367,12 @@ export function FaulAppConsole({
         redirectQuotafullUrl: exitUrls.quotafull,
         callbackUrl: exitUrls.complete,
         status: activeModule.status === 'maintenance' ? 'maintenance' : 'active',
-        notes: `Saved from FAUL.APP (${routerTitle} / ${activeModule.name})${
-          activeModule.status === 'maintenance' ? ' [MAINTENANCE]' : ''
-        }`,
+        notes: sanitizeWhiteLabelText(
+          `Saved from ${appBrandLabel} (${routerTitle} / ${activeModule.name})${
+            activeModule.status === 'maintenance' ? ' [MAINTENANCE]' : ''
+          }`,
+          isAdmin
+        ),
       });
       setSavedNotice(`Saved "${routerTitle} · ${activeModule.name}" to Data Sources.`);
       setTimeout(() => setSavedNotice(null), 3500);
@@ -1388,11 +1586,11 @@ export function FaulAppConsole({
           >
             <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-slate-800 to-slate-950 border border-violet-500/40 flex items-center justify-center shadow-inner">
               <span className="font-display font-bold text-sm bg-gradient-to-br from-violet-400 to-emerald-400 bg-clip-text text-transparent">
-                F
+                {isAdmin ? 'F' : 'S'}
               </span>
             </div>
             <span className="font-display text-sm font-bold tracking-wide text-white hidden sm:inline">
-              FAUL.APP
+              {appBrandLabel}
             </span>
           </button>
 
@@ -1432,7 +1630,7 @@ export function FaulAppConsole({
             type="button"
             onClick={() => setShowParamsMethodsModal(true)}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-violet-500/20 border border-violet-500/45 text-violet-200 hover:bg-violet-500/30 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            title="Open Params & Methods ID Generator with baul.app Cross-Check"
+            title={`Open Params & Methods ID Generator with ${directoryBrand} Cross-Check`}
           >
             <Sparkles className="w-3.5 h-3.5 text-violet-300" />
             <span className="hidden md:inline">Params &amp; Methods</span>
@@ -1689,8 +1887,28 @@ export function FaulAppConsole({
                   onClick={() => setShowExtendedGrid((p) => !p)}
                   className="px-3 py-1.5 text-xs font-medium rounded-lg bg-[#101626] border border-slate-800 text-slate-300 hover:text-white hover:border-slate-700 transition-colors cursor-pointer"
                 >
-                  {showExtendedGrid ? 'Core 24 Modules' : `Show All (${visibleRouters.length - 1})`}
+                  {showExtendedGrid
+                    ? 'Core 26 Modules'
+                    : `Show All (${visibleRouters.filter((r) => r.id !== 'baul_inicio').length})`}
                 </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    disabled={paritySyncing}
+                    onClick={() => void handleSyncAllRoutersParity()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-sky-500/20 border border-sky-500/45 text-sky-200 hover:bg-sky-500/30 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                    title="Synchronize all 26+ upstream router callback parameters & exit status schemas"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${paritySyncing ? 'animate-spin' : ''}`} />
+                    <span>
+                      {paritySyncing
+                        ? 'Syncing Routers...'
+                        : paritySyncSummary
+                        ? `Parity v${paritySyncSummary.parityVersion} (${paritySyncSummary.syncedCount})`
+                        : 'Sync 26 Routers Parity'}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() =>
@@ -1702,10 +1920,10 @@ export function FaulAppConsole({
                     })
                   }
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-500/20 border border-emerald-500/45 text-emerald-200 hover:bg-emerald-500/30 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  title="Search inside baul.app using baul.app tips & current filters"
+                  title={`Search inside ${directoryBrand} using ${directoryBrand} tips & current filters`}
                 >
                   <Globe className="w-3.5 h-3.5 text-emerald-300" />
-                  <span>Look into baul.app</span>
+                  <span>Look into {directoryBrand}</span>
                 </button>
                 <button
                   type="button"
@@ -1754,7 +1972,7 @@ export function FaulAppConsole({
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer"
                 >
                   <Globe className="w-3.5 h-3.5" />
-                  <span>Look into baul.app with Tips</span>
+                  <span>Look into {directoryBrand} with Tips</span>
                 </button>
               </div>
             ) : (
@@ -2087,6 +2305,18 @@ export function FaulAppConsole({
                   <ArrowLeft className="w-3.5 h-3.5" />
                   <span>All Modules</span>
                 </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    disabled={paritySyncing}
+                    onClick={() => void handleSyncAllRoutersParity()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-sky-500/15 border border-sky-500/35 hover:bg-sky-500/25 text-xs font-medium text-sky-200 cursor-pointer disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                    title="Sync all 26+ router parameter schemas & exit codes"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${paritySyncing ? 'animate-spin' : ''}`} />
+                    <span>{paritySyncing ? 'Syncing...' : 'Sync 26 Routers Parity'}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={savingToDb}
@@ -2160,7 +2390,7 @@ export function FaulAppConsole({
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/25 text-[11px] font-semibold text-emerald-200 cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <Globe className="w-3 h-3" />
-                      <span>Look into baul.app</span>
+                      <span>Look into {directoryBrand}</span>
                     </button>
                     <button
                       type="button"
@@ -2258,7 +2488,7 @@ export function FaulAppConsole({
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/25 text-[11px] font-semibold text-emerald-200 cursor-pointer whitespace-nowrap shrink-0"
                       >
                         <Globe className="w-3 h-3" />
-                        <span>Look into baul.app</span>
+                        <span>Look into {directoryBrand}</span>
                       </button>
                     </div>
 
@@ -2446,7 +2676,7 @@ export function FaulAppConsole({
                 <div className="flex flex-wrap items-center gap-2">
                   <span
                     className={`w-2 h-2 rounded-full shrink-0 ${
-                      activeModule.status === 'maintenance' ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'
+                      activeModule.status === 'maintenance' ? 'bg-amber-400' : 'bg-emerald-400'
                     }`}
                   />
                   <h2 className="font-display text-sm font-bold text-white">
@@ -2458,7 +2688,9 @@ export function FaulAppConsole({
                       MAINTENANCE
                     </span>
                   )}
-                  <span className="text-slate-400">{activeModule.tipSummary}</span>
+                  <span className="text-slate-400">
+                    {sanitizeWhiteLabelText(activeModule.tipSummary, isAdmin)}
+                  </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
@@ -2474,7 +2706,7 @@ export function FaulAppConsole({
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/25 text-emerald-200 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
                   >
                     <Globe className="w-3 h-3" />
-                    <span>Look into baul.app</span>
+                    <span>Look into {directoryBrand}</span>
                   </button>
                   <button
                     type="button"
@@ -2598,7 +2830,7 @@ export function FaulAppConsole({
                       </button>
                     </div>
                     <div className="px-3 py-2.5 rounded-lg bg-[#050b16] border border-violet-500/30 font-mono text-xs text-sky-300 break-all">
-                      {activeModule.exampleUrl}
+                      {sanitizeWhiteLabelText(activeModule.exampleUrl, isAdmin)}
                     </div>
                     <div className="space-y-1">
                       <div className="text-xs font-semibold text-slate-200">How to extract:</div>
@@ -2675,16 +2907,16 @@ export function FaulAppConsole({
                       })
                     }
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/45 hover:bg-emerald-500/30 text-[11px] font-semibold text-emerald-200 cursor-pointer whitespace-nowrap shrink-0"
-                    title="Search matching baul.app router & module endpoints using baul.app tips"
+                    title={`Search matching ${directoryBrand} router & module endpoints using ${directoryBrand} tips`}
                   >
                     <Globe className="w-3.5 h-3.5 text-emerald-300" />
-                    <span>Look into baul.app</span>
+                    <span>Look into {directoryBrand}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowParamsMethodsModal(true)}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-violet-500/20 border border-violet-500/45 hover:bg-violet-500/30 text-[11px] font-semibold text-violet-200 cursor-pointer whitespace-nowrap shrink-0"
-                    title="Generate missing IDs via Params & Methods and cross-check with baul.app"
+                    title={`Generate missing IDs via Params & Methods and cross-check with ${directoryBrand}`}
                   >
                     <Wand2 className="w-3.5 h-3.5 text-violet-300" />
                     <span>Params &amp; Methods</span>
@@ -2735,14 +2967,14 @@ export function FaulAppConsole({
                         <span>Params &amp; Methods Generator Console — {routerTitle}</span>
                         <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 font-mono text-[10px] text-emerald-300">
                           {inlineBaulCrossStatus.loading
-                            ? 'Checking baul.app...'
+                            ? `Checking ${directoryBrand}...`
                             : inlineAutoBaul
-                            ? 'Auto baul.app: ON'
-                            : 'Auto baul.app: OFF'}
+                            ? `Auto ${directoryBrand}: ON`
+                            : `Auto ${directoryBrand}: OFF`}
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-300">
-                        Toggle router methods to inject and cross-check <code className="text-sky-300">survey_id</code>, <code className="text-sky-300">RISN</code>, <code className="text-sky-300">transaction_id</code>, <code className="text-sky-300">token</code>, <code className="text-sky-300">K2</code>, and <code className="text-sky-300">supplier_code</code> against baul.app tips.
+                        Toggle router methods to inject and cross-check <code className="text-sky-300">survey_id</code>, <code className="text-sky-300">RISN</code>, <code className="text-sky-300">transaction_id</code>, <code className="text-sky-300">token</code>, <code className="text-sky-300">K2</code>, and <code className="text-sky-300">supplier_code</code> against {directoryBrand} tips.
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -2776,7 +3008,7 @@ export function FaulAppConsole({
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-semibold cursor-pointer whitespace-nowrap"
                       >
                         <Sparkles className="w-3.5 h-3.5" />
-                        <span>Full Generator &amp; baul.app View</span>
+                        <span>Full Generator &amp; {directoryBrand} View</span>
                       </button>
                     </div>
                   </div>
@@ -2846,13 +3078,13 @@ export function FaulAppConsole({
                     </div>
                   </div>
 
-                  {/* Automated baul.app Cross-Check Status Bar */}
+                  {/* Automated Directory Cross-Check Status Bar */}
                   <div className="rounded-lg bg-[#06111c] border border-emerald-500/25 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                     <div className="space-y-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-emerald-300">
                         <Globe className="w-3.5 h-3.5 shrink-0" />
                         <span className="font-semibold">
-                          Automated baul.app Directory Check ({inlineGeneratorResult.baulDirectoryMatches.length} matches)
+                          Automated {directoryBrand} Directory Check ({inlineGeneratorResult.baulDirectoryMatches.length} matches)
                         </span>
                         {inlineBaulCrossStatus.checkedAt && (
                           <span className="text-[10px] text-slate-400">
@@ -2895,11 +3127,88 @@ export function FaulAppConsole({
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/25 border border-emerald-500/45 hover:bg-emerald-600/35 text-emerald-200 text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <Search className="w-3 h-3" />
-                      <span>Browse baul.app Tips</span>
+                      <span>Browse {directoryBrand} Tips</span>
                     </button>
                   </div>
                 </div>
               )}
+
+              {/* QA Session LOI & Token Compliance Gate Strip */}
+              <div
+                className={`rounded-xl border px-4 py-3 text-xs space-y-2 ${
+                  complianceEval.canDispatchComplete
+                    ? 'bg-[#081d1b] border-emerald-500/35 text-emerald-100'
+                    : 'bg-[#1f1312] border-rose-500/40 text-rose-100'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 font-mono">
+                    <Shield
+                      className={`w-4 h-4 shrink-0 ${
+                        complianceEval.canDispatchComplete ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    />
+                    <span className="font-bold uppercase tracking-wide text-[11px]">
+                      QA Compliance Gate ({routerTitle})
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                        complianceEval.canDispatchComplete
+                          ? 'bg-emerald-500/25 text-emerald-200'
+                          : 'bg-rose-500/25 text-rose-200'
+                      }`}
+                    >
+                      {complianceEval.canDispatchComplete ? 'COMPLETE READY' : 'COMPLETE BLOCKED'}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-slate-900/90 border border-slate-700 text-slate-200 tabular-nums text-[11px]">
+                      QA Timer: {sessionElapsedSeconds}s / Min LOI {complianceEval.minLoiSeconds}s
+                      {complianceEval.remainingLoiSeconds > 0
+                        ? ` (${complianceEval.remainingLoiSeconds}s remaining)`
+                        : ' ✓'}
+                    </span>
+                    {complianceEval.signingMethod !== 'none' && (
+                      <span className="px-2 py-0.5 rounded bg-violet-500/20 border border-violet-500/35 text-violet-200 text-[10px] uppercase">
+                        Sig: {complianceEval.signingMethod}
+                      </span>
+                    )}
+                    {selectedRouter.caseSensitiveParams && (
+                      <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/35 text-amber-200 text-[10px]">
+                        Strict Param Casing
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setSessionElapsedSeconds(0)}
+                      className="px-2.5 py-1 rounded bg-slate-900/90 border border-slate-700 hover:border-slate-500 text-[11px] font-mono text-slate-200 cursor-pointer"
+                    >
+                      Reset QA Timer
+                    </button>
+                    {!complianceEval.canDispatchComplete && (
+                      <button
+                        type="button"
+                        onClick={() => void handleTestDispatch('security', exitUrls.security)}
+                        className="px-2.5 py-1 rounded bg-rose-600/30 border border-rose-500/50 hover:bg-rose-600/45 text-[11px] font-semibold text-rose-100 cursor-pointer"
+                      >
+                        Test Security Exit ({selectedRouter.securityExitCode || 'RIS=30'})
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {!complianceEval.canDispatchComplete && complianceEval.blockReasons.length > 0 && (
+                  <div className="font-mono text-[11px] text-rose-200/95">
+                    {complianceEval.blockReasons.join(' · ')}
+                  </div>
+                )}
+                {complianceEval.caseWarnings.length > 0 && (
+                  <div className="font-mono text-[10px] text-amber-300">
+                    {complianceEval.caseWarnings.join(' · ')}
+                  </div>
+                )}
+              </div>
 
               {/* Rust / Emerald Validation Banner */}
               <div
@@ -3084,7 +3393,7 @@ export function FaulAppConsole({
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/25 text-emerald-200 text-[11px] font-medium cursor-pointer"
                       >
                         <Globe className="w-3 h-3" />
-                        <span>Look into baul.app</span>
+                        <span>Look into {directoryBrand}</span>
                       </button>
                       <span
                         className={`px-2 py-0.5 rounded font-mono text-[11px] ${
@@ -3128,7 +3437,7 @@ export function FaulAppConsole({
                               }
                               className="text-emerald-300 hover:text-emerald-200 cursor-pointer"
                             >
-                              Look into baul.app
+                              Look into {directoryBrand}
                             </button>
                             <button
                               type="button"
@@ -3169,7 +3478,7 @@ export function FaulAppConsole({
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/25 text-[11px] font-semibold text-emerald-200 cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <Globe className="w-3 h-3" />
-                      <span>Look into baul.app</span>
+                      <span>Look into {directoryBrand}</span>
                     </button>
                     <label className="text-[11px] text-slate-400 font-mono">RID Macro:</label>
                     <select
@@ -3252,10 +3561,29 @@ export function FaulAppConsole({
                               type="button"
                               disabled={dispatch?.loading}
                               onClick={() => handleTestDispatch(item.key, item.url)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-violet-500/20 border border-violet-500/40 hover:bg-violet-500/30 text-[11px] font-medium text-violet-200 cursor-pointer disabled:opacity-50"
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer disabled:opacity-50 ${
+                                item.key === 'complete' && !complianceEval.canDispatchComplete
+                                  ? 'bg-rose-500/15 border-rose-500/40 text-rose-200 hover:bg-rose-500/25'
+                                  : 'bg-violet-500/20 border-violet-500/40 hover:bg-violet-500/30 text-violet-200'
+                              }`}
+                              title={
+                                item.key === 'complete' && !complianceEval.canDispatchComplete
+                                  ? `Blocked by QA Gate (${complianceEval.remainingLoiSeconds}s LOI remaining or missing params)`
+                                  : `Dispatch ${item.label}`
+                              }
                             >
-                              <Send className="w-3 h-3" />
-                              <span>{dispatch?.loading ? 'Testing...' : 'Test Dispatch'}</span>
+                              {item.key === 'complete' && !complianceEval.canDispatchComplete ? (
+                                <Lock className="w-3 h-3" />
+                              ) : (
+                                <Send className="w-3 h-3" />
+                              )}
+                              <span>
+                                {dispatch?.loading
+                                  ? 'Testing...'
+                                  : item.key === 'complete' && !complianceEval.canDispatchComplete
+                                  ? 'QA Gate Locked'
+                                  : 'Test Dispatch'}
+                              </span>
                             </button>
                             <a
                               href={item.url}
@@ -3527,7 +3855,7 @@ export function FaulAppConsole({
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/30 cursor-pointer whitespace-nowrap shrink-0"
                       >
                         <Globe className="w-3.5 h-3.5" />
-                        <span>Look into baul.app</span>
+                        <span>Look into {directoryBrand}</span>
                       </button>
                       <button
                         type="button"
@@ -3641,7 +3969,7 @@ export function FaulAppConsole({
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
                               >
                                 <Globe className="w-3 h-3" />
-                                <span>Look into baul.app</span>
+                                <span>Look into {directoryBrand}</span>
                               </button>
                               <button
                                 type="button"
@@ -4189,6 +4517,7 @@ export function FaulAppConsole({
         <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex justify-end">
           <div className="w-full max-w-2xl h-full bg-white shadow-2xl p-3 flex flex-col">
             <GeminiChatWidget
+              isAdmin={isAdmin}
               onClose={() => setShowAssistantDrawer(false)}
               contextBanner={`${routerTitle} · ${activeModule.name} (${
                 activeModule.status === 'maintenance' ? 'MAINTENANCE' : 'OPERATIONAL'

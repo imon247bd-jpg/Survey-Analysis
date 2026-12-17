@@ -979,7 +979,7 @@ function AppWorkspace() {
       )}
 
       {activeTab === 'ai_chat' && (
-        <GeminiChatWidget />
+        <GeminiChatWidget isAdmin={isAdmin} />
       )}
 
       {sharedModalsAndToast}

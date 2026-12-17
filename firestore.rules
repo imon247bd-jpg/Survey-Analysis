@@ -55,6 +55,51 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidComplianceEvent(data, eventId) {
+      return data.keys().hasAll([
+          'id', 'eventType', 'routerId', 'routerName', 'outcome', 'actorUid',
+          'actorEmail', 'elapsedSeconds', 'minLoiSeconds', 'missingTokens',
+          'casingWarnings', 'compliancePassed', 'reason', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'eventType', 'routerId', 'routerName', 'outcome', 'actorUid',
+          'actorEmail', 'elapsedSeconds', 'minLoiSeconds', 'missingTokens',
+          'casingWarnings', 'compliancePassed', 'reason', 'createdAt'
+        ])
+        && data.id is string
+        && data.id == eventId
+        && isValidId(data.id)
+        && data.eventType in ['compliance_block', 'compliance_pass', 'parity_sync', 'token_repair', 'callback_dispatch']
+        && data.routerId is string
+        && data.routerId.size() >= 1
+        && data.routerId.size() <= 100
+        && data.routerName is string
+        && data.routerName.size() >= 1
+        && data.routerName.size() <= 140
+        && data.outcome in ['complete', 'terminate', 'quotafull', 'security', 'parity']
+        && data.actorUid is string
+        && data.actorUid.size() >= 1
+        && data.actorUid.size() <= 128
+        && data.actorEmail is string
+        && data.actorEmail.size() <= 200
+        && (data.elapsedSeconds is int || data.elapsedSeconds is float)
+        && data.elapsedSeconds >= 0
+        && data.elapsedSeconds <= 86400
+        && (data.minLoiSeconds is int || data.minLoiSeconds is float)
+        && data.minLoiSeconds >= 0
+        && data.minLoiSeconds <= 3600
+        && data.missingTokens is list
+        && data.missingTokens.size() <= 15
+        && (data.missingTokens.size() == 0 || (data.missingTokens[0] is string && data.missingTokens[0].size() <= 64))
+        && data.casingWarnings is list
+        && data.casingWarnings.size() <= 15
+        && (data.casingWarnings.size() == 0 || (data.casingWarnings[0] is string && data.casingWarnings[0].size() <= 120))
+        && data.compliancePassed is bool
+        && data.reason is string
+        && data.reason.size() <= 300
+        && data.createdAt is timestamp;
+    }
+
     function isValidTeamInvite(data, inviteId) {
       return data.keys().hasAll(['id', 'email', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['id', 'email', 'role', 'assignedBy', 'notes', 'createdAt', 'updatedAt'])
@@ -610,6 +655,17 @@ service cloud.firestore {
           'lastDeployMessage', 'addedBy', 'updatedAt'
         ]);
       allow delete: if isValidId(connectionId) && isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /complianceEvents/{eventId} {
+      allow get: if isValidId(eventId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(eventId)
+        && isValidComplianceEvent(incoming(), eventId)
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
   }
 }

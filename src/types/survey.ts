@@ -305,3 +305,27 @@ export interface HostingConnectionDoc {
   createdAt?: unknown;
   updatedAt?: unknown;
 }
+
+export type ComplianceEventType =
+  | 'compliance_block'
+  | 'compliance_pass'
+  | 'parity_sync'
+  | 'token_repair'
+  | 'callback_dispatch';
+
+export interface ComplianceEventDoc {
+  id: string;
+  eventType: ComplianceEventType;
+  routerId: string;
+  routerName: string;
+  outcome: 'complete' | 'terminate' | 'quotafull' | 'security' | 'parity';
+  actorUid: string;
+  actorEmail: string;
+  elapsedSeconds: number;
+  minLoiSeconds: number;
+  missingTokens: string[];
+  casingWarnings: string[];
+  compliancePassed: boolean;
+  reason: string;
+  createdAt?: unknown;
+}

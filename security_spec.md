@@ -3,18 +3,19 @@
 ## 1. Data Invariants
 
 1. **User Isolation & Anti-Escalation**: `/users/{userId}` can only be read, created, or updated by `request.auth.uid == userId` with a verified email token (or read/updated by the verified primary administrator). Non-admin users cannot escalate `role` beyond `'regular_user'` on create or alter `role` on update. Listing `/users` is strictly denied.
-2. **Admin-Controlled Team Invites**: `/teamInvites/{inviteId}` holds workspace role assignments keyed by normalized email metadata. Only the verified primary administrator (`imon247bd@gmail.com`) can list all team invites, create, update, or delete invites. Verified users may read/query only invites matching their own verified email.
-3. **Data Source Ownership**: Every `/dataSources/{sourceId}` document must belong to `ownerId == request.auth.uid`. Reads, list queries, updates, and deletes are strictly restricted to the verified owner.
-4. **Webhook Ownership & Schema Validation**: Every `/webhooks/{webhookId}` document must belong to `ownerId == request.auth.uid`, enforce valid HTTP(S) URL strings and allowlisted event names, and lock immutable `id`, `ownerId`, and `createdAt` fields.
+2. **Admin-Controlled Team Invites**: `/teamInvites/{inviteId}` holds workspace role assignments keyed by normalized email metadata. Only the verified synced primary administrators (`imon247bd@gmail.com` and `muhaminuli@gmail.com`) can list all team invites, create, update, or delete invites. Verified users may read/query only invites matching their own verified email.
+3. **Data Source Ownership & Synced Admin Access**: Every `/dataSources/{sourceId}` document belongs to its creator `ownerId` (or is managed by a verified synced admin). Reads, list queries, updates, and deletes are restricted to the verified owner or synced admins.
+4. **Webhook Ownership & Schema Validation**: Every `/webhooks/{webhookId}` document belongs to its creator `ownerId` (or synced admins), enforces valid HTTP(S) URL strings and allowlisted event names, and locks immutable `id`, `ownerId`, and `createdAt` fields.
 5. **Survey Ownership, Branding & Publishing Boundary**:
-   - Draft and archived `/surveys/{surveyId}` documents can only be read by `ownerId == request.auth.uid`.
-   - Published surveys (`status == 'published'`) allow unauthenticated `get` by ID so shareable links (`?survey=<id>`) work for respondents, while `list` remains strictly owner-scoped (`resource.data.ownerId == request.auth.uid`).
+   - Draft and archived `/surveys/{surveyId}` documents can only be read by `ownerId == request.auth.uid` or verified synced admins.
+   - Published surveys (`status == 'published'`) allow unauthenticated `get` by ID so shareable links (`?survey=<id>`) work for respondents, while `list` remains restricted to `resource.data.ownerId == request.auth.uid` or verified synced admins.
    - Verified branding fields (`themeAccentColor`, `themeFont`, `logoUrl`) are validated against strict allowlists and length bounds.
 6. **Master Gate on Responses**: Every `/surveys/{surveyId}/responses/{responseId}` document must reference an existing parent survey (`/surveys/{surveyId}`) via `exists()` and `get()`.
-   - Public `create` is permitted only when the parent survey has `status == 'published'` (or when the authenticated owner is seeding/testing their own survey), and `surveyOwnerId` matches the parent survey's `ownerId`.
-   - Responses are immutable (`update: false`). Only the parent survey owner may `get`, `list`, or `delete` responses.
+   - Public `create` is permitted only when the parent survey has `status == 'published'` (or when the authenticated owner or synced admin is seeding/testing), and `surveyOwnerId` matches the parent survey's `ownerId`.
+   - Core answer payloads are immutable; only triage labels (`priority`, `department`, `tags`, `updatedAt`) may be updated by the parent survey owner or synced admins. Only the parent survey owner or synced admins may `get`, `list`, or `delete` responses.
 7. **Temporal Integrity & Path Hardening**: All document IDs must match `^[a-zA-Z0-9_\-]+$` (1–128 chars). All timestamps (`createdAt`, `updatedAt`, `submittedAt`) must equal `request.time`.
-8. **Server-Side SSRF Defense**: Outbound HTTP probes and webhook dispatches block non-HTTP(S) schemes, localhost/loopback hosts, link-local metadata endpoints (`169.254.0.0/16`), and private IPv4/IPv6 ranges.
+8. **Synced Key Metadata & Authorized Domains**: `/routerKeys/{keyId}` stores only SHA-256 key digests, masked previews, fingerprints, and grace rotation metadata (never plaintext secrets or private service account keys), synchronized solely across verified owners and primary admins (`imon247bd@gmail.com` & `muhaminuli@gmail.com`). `/authorizedDomains/{domainId}` maintains validated HTTP(S) origins synchronized across the same admin accounts.
+9. **Server-Side SSRF Defense**: Outbound HTTP probes and webhook dispatches block non-HTTP(S) schemes, localhost/loopback hosts, link-local metadata endpoints (`169.254.0.0/16`), and private IPv4/IPv6 ranges.
 
 ## 2. Adversarial Payloads (The Dirty Dozen)
 

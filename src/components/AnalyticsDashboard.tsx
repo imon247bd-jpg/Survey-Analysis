@@ -57,6 +57,7 @@ interface AnalyticsDashboardProps {
   token?: string | null;
   onSelectSurvey: (surveyId: string) => void;
   onDeleteResponse: (surveyId: string, responseId: string) => Promise<void>;
+  onBatchDeleteResponses?: (surveyId: string, responseIds: string[]) => Promise<void>;
   onOpenSurveys: () => void;
 }
 
@@ -121,6 +122,7 @@ export function AnalyticsDashboard({
   token,
   onSelectSurvey,
   onDeleteResponse,
+  onBatchDeleteResponses,
   onOpenSurveys,
 }: AnalyticsDashboardProps) {
   const canExportCsv = ROLE_DEFINITIONS[userRole]?.canExportAnalytics ?? true;
@@ -155,8 +157,11 @@ export function AnalyticsDashboard({
   const [tagDraftInput, setTagDraftInput] = useState<string>('');
   const [bulkPriority, setBulkPriority] = useState<'skip' | '' | ResponsePriority>('skip');
   const [bulkDepartment, setBulkDepartment] = useState<string>('__skip__');
+  const [bulkTagMode, setBulkTagMode] = useState<'add' | 'replace' | 'clear'>('add');
   const [bulkTagInput, setBulkTagInput] = useState<string>('');
   const [bulkSaving, setBulkSaving] = useState<boolean>(false);
+  const [confirmBulkDeleteResponses, setConfirmBulkDeleteResponses] = useState<boolean>(false);
+  const [bulkDeletingResponses, setBulkDeletingResponses] = useState<boolean>(false);
   const [savingRowId, setSavingRowId] = useState<string | null>(null);
 
   const activeSurvey = useMemo(
@@ -550,12 +555,18 @@ export function AnalyticsDashboard({
   const handleApplyBulkTriage = async () => {
     if (!activeSurveyId || selectedResponseIds.size === 0) return;
     const ids = Array.from(selectedResponseIds);
-    const addTags = bulkTagInput
+    const parsedTags = bulkTagInput
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
 
-    if (bulkPriority === 'skip' && bulkDepartment === '__skip__' && addTags.length === 0) {
+    if (
+      bulkPriority === 'skip' &&
+      bulkDepartment === '__skip__' &&
+      bulkTagMode !== 'clear' &&
+      !(bulkTagMode === 'replace' && parsedTags.length > 0) &&
+      parsedTags.length === 0
+    ) {
       return;
     }
 
@@ -567,16 +578,32 @@ export function AnalyticsDashboard({
         {
           priority: bulkPriority === 'skip' ? undefined : bulkPriority,
           department: bulkDepartment === '__skip__' ? undefined : bulkDepartment,
-          addTags: addTags.length > 0 ? addTags : undefined,
+          addTags: bulkTagMode === 'add' && parsedTags.length > 0 ? parsedTags : undefined,
+          replaceTags: bulkTagMode === 'replace' && parsedTags.length > 0 ? parsedTags : undefined,
+          clearTags: bulkTagMode === 'clear' ? true : undefined,
         },
         responses
       );
       setBulkPriority('skip');
       setBulkDepartment('__skip__');
+      setBulkTagMode('add');
       setBulkTagInput('');
+      setConfirmBulkDeleteResponses(false);
       setSelectedResponseIds(new Set());
     } finally {
       setBulkSaving(false);
+    }
+  };
+
+  const handleConfirmBulkDeleteResponses = async () => {
+    if (!activeSurveyId || !onBatchDeleteResponses || selectedResponseIds.size === 0) return;
+    setBulkDeletingResponses(true);
+    try {
+      await onBatchDeleteResponses(activeSurveyId, Array.from(selectedResponseIds));
+      setConfirmBulkDeleteResponses(false);
+      setSelectedResponseIds(new Set());
+    } finally {
+      setBulkDeletingResponses(false);
     }
   };
 
@@ -1486,64 +1513,227 @@ export function AnalyticsDashboard({
               )}
             </div>
 
-            {/* Bulk Categorization Action Bar */}
+            {/* Bulk Categorization & Delete Action Bar */}
             {selectedResponseIds.size > 0 && (
-              <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-3">
-                <span className="text-xs font-semibold text-slate-800">
-                  Bulk Label ({selectedResponseIds.size}):
-                </span>
-                <select
-                  value={bulkPriority}
-                  onChange={(e) =>
-                    setBulkPriority(e.target.value as 'skip' | '' | ResponsePriority)
-                  }
-                  className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-800"
-                  aria-label="Bulk priority"
-                >
-                  <option value="skip">Priority (No change)</option>
-                  <option value="urgent">Set Urgent</option>
-                  <option value="high">Set High</option>
-                  <option value="medium">Set Medium</option>
-                  <option value="low">Set Low</option>
-                  <option value="">Clear Priority</option>
-                </select>
-                <select
-                  value={bulkDepartment}
-                  onChange={(e) => setBulkDepartment(e.target.value)}
-                  className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-800"
-                  aria-label="Bulk department"
-                >
-                  <option value="__skip__">Department (No change)</option>
-                  {availableDepartments.map((dept) => (
-                    <option key={dept} value={dept}>
-                      {dept}
-                    </option>
-                  ))}
-                  <option value="">Clear Department</option>
-                </select>
-                <input
-                  type="text"
-                  value={bulkTagInput}
-                  onChange={(e) => setBulkTagInput(e.target.value)}
-                  placeholder="Add tags (comma-separated)..."
-                  className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 w-52"
-                />
-                <button
-                  type="button"
-                  onClick={handleApplyBulkTriage}
-                  disabled={bulkSaving}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
-                >
-                  <CheckSquare className="w-3.5 h-3.5" />
-                  <span>{bulkSaving ? 'Applying...' : 'Apply to Selected'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedResponseIds(new Set())}
-                  className="text-xs text-slate-500 hover:text-slate-900 cursor-pointer ml-auto"
-                >
-                  Clear Selection
-                </button>
+              <div className="px-6 py-3.5 bg-slate-50 border-b border-slate-200 space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-slate-800 mr-1">
+                    Bulk Triage ({selectedResponseIds.size}):
+                  </span>
+                  <div className="inline-flex items-center gap-1 flex-wrap">
+                    <span className="text-[11px] font-medium text-slate-500 mr-0.5">
+                      Quick Priority:
+                    </span>
+                    {(['urgent', 'high', 'medium', 'low'] as ResponsePriority[]).map((prio) => (
+                      <button
+                        key={prio}
+                        type="button"
+                        disabled={bulkSaving || bulkDeletingResponses}
+                        onClick={async () => {
+                          if (!activeSurveyId) return;
+                          setBulkSaving(true);
+                          try {
+                            await batchUpdateResponseLabels(
+                              activeSurveyId,
+                              Array.from(selectedResponseIds),
+                              { priority: prio },
+                              responses
+                            );
+                          } finally {
+                            setBulkSaving(false);
+                          }
+                        }}
+                        className={`px-2 py-1 text-[11px] font-semibold border rounded-md transition-opacity hover:opacity-85 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer ${PRIORITY_META[prio].badgeClass}`}
+                      >
+                        {PRIORITY_META[prio].label}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      disabled={bulkSaving || bulkDeletingResponses}
+                      onClick={async () => {
+                        if (!activeSurveyId) return;
+                        setBulkSaving(true);
+                        try {
+                          await batchUpdateResponseLabels(
+                            activeSurveyId,
+                            Array.from(selectedResponseIds),
+                            { priority: '' },
+                            responses
+                          );
+                        } finally {
+                          setBulkSaving(false);
+                        }
+                      }}
+                      className="px-2 py-1 text-[11px] font-medium text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Clear Priority
+                    </button>
+                  </div>
+
+                  <span className="text-slate-300 hidden sm:inline">|</span>
+
+                  <div className="inline-flex items-center gap-1 flex-wrap">
+                    <span className="text-[11px] font-medium text-slate-500 mr-0.5">
+                      Quick Tags:
+                    </span>
+                    {['urgent-review', 'verified-clean', 'fraud-check', 'escalated', 'resolved'].map(
+                      (presetTag) => (
+                        <button
+                          key={presetTag}
+                          type="button"
+                          disabled={bulkSaving || bulkDeletingResponses}
+                          onClick={async () => {
+                            if (!activeSurveyId) return;
+                            setBulkSaving(true);
+                            try {
+                              await batchUpdateResponseLabels(
+                                activeSurveyId,
+                                Array.from(selectedResponseIds),
+                                { addTags: [presetTag] },
+                                responses
+                              );
+                            } finally {
+                              setBulkSaving(false);
+                            }
+                          }}
+                          className="px-2 py-1 text-[11px] font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-md hover:bg-indigo-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          + {presetTag}
+                        </button>
+                      )
+                    )}
+                    <button
+                      type="button"
+                      disabled={bulkSaving || bulkDeletingResponses}
+                      onClick={async () => {
+                        if (!activeSurveyId) return;
+                        setBulkSaving(true);
+                        try {
+                          await batchUpdateResponseLabels(
+                            activeSurveyId,
+                            Array.from(selectedResponseIds),
+                            { clearTags: true },
+                            responses
+                          );
+                        } finally {
+                          setBulkSaving(false);
+                        }
+                      }}
+                      className="px-2 py-1 text-[11px] font-medium text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Clear Tags
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <select
+                    value={bulkPriority}
+                    onChange={(e) =>
+                      setBulkPriority(e.target.value as 'skip' | '' | ResponsePriority)
+                    }
+                    className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-800"
+                    aria-label="Bulk priority"
+                  >
+                    <option value="skip">Priority (No change)</option>
+                    <option value="urgent">Set Urgent</option>
+                    <option value="high">Set High</option>
+                    <option value="medium">Set Medium</option>
+                    <option value="low">Set Low</option>
+                    <option value="">Clear Priority</option>
+                  </select>
+                  <select
+                    value={bulkDepartment}
+                    onChange={(e) => setBulkDepartment(e.target.value)}
+                    className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-800"
+                    aria-label="Bulk department"
+                  >
+                    <option value="__skip__">Department (No change)</option>
+                    {availableDepartments.map((dept) => (
+                      <option key={dept} value={dept}>
+                        {dept}
+                      </option>
+                    ))}
+                    <option value="">Clear Department</option>
+                  </select>
+                  <select
+                    value={bulkTagMode}
+                    onChange={(e) => setBulkTagMode(e.target.value as 'add' | 'replace' | 'clear')}
+                    className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-800"
+                    aria-label="Bulk tag mode"
+                  >
+                    <option value="add">Add Tags</option>
+                    <option value="replace">Replace Tags</option>
+                    <option value="clear">Clear All Tags</option>
+                  </select>
+                  {bulkTagMode !== 'clear' && (
+                    <input
+                      type="text"
+                      value={bulkTagInput}
+                      onChange={(e) => setBulkTagInput(e.target.value)}
+                      placeholder={
+                        bulkTagMode === 'replace'
+                          ? 'Replace with tags (comma-separated)...'
+                          : 'Add tags (comma-separated)...'
+                      }
+                      className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 w-52"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleApplyBulkTriage}
+                    disabled={bulkSaving || bulkDeletingResponses}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <CheckSquare className="w-3.5 h-3.5" />
+                    <span>{bulkSaving ? 'Applying...' : 'Apply to Selected'}</span>
+                  </button>
+
+                  {onBatchDeleteResponses && (
+                    confirmBulkDeleteResponses ? (
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={bulkDeletingResponses}
+                          onClick={() => void handleConfirmBulkDeleteResponses()}
+                          className="px-2.5 py-1.5 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          {bulkDeletingResponses
+                            ? 'Deleting...'
+                            : `Confirm Delete (${selectedResponseIds.size})`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmBulkDeleteResponses(false)}
+                          className="px-2 py-1 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmBulkDeleteResponses(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete Selected</span>
+                      </button>
+                    )
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedResponseIds(new Set());
+                      setConfirmBulkDeleteResponses(false);
+                    }}
+                    className="text-xs text-slate-500 hover:text-slate-900 cursor-pointer ml-auto"
+                  >
+                    Clear Selection
+                  </button>
+                </div>
               </div>
             )}
 

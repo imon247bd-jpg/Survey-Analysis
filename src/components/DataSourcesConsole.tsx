@@ -25,9 +25,15 @@ import {
   type SurveyDoc,
   type UserRole,
 } from '../types/survey';
-import { PRIMARY_ADMIN_EMAIL, type BatchDataSourceInput } from '../lib/firestoreService';
+import { isAdminEmail, PRIMARY_ADMIN_EMAIL, type BatchDataSourceInput } from '../lib/firestoreService';
+import {
+  buildWorkspaceConfigBundle,
+  downloadJsonBundle,
+  exportCatalogToCsvTables,
+} from '../lib/configExporter';
 import { buildTrackedSurveyUrl, parseSurveyUrl } from '../lib/urlRouter';
 import { ApiKeyRotationModal } from './ApiKeyRotationModal';
+import { BulkActionBar } from './BulkActionBar';
 
 interface DataSourcesConsoleProps {
   dataSources: DataSourceDoc[];
@@ -37,9 +43,26 @@ interface DataSourcesConsoleProps {
   userRole?: UserRole;
   onOpenJumperHub?: () => void;
   onOpenProviderSurveys?: () => void;
+  onOpenExportConfigs?: () => void;
   onBatchImportSources?: (
     sources: BatchDataSourceInput[]
   ) => Promise<{ createdCount: number; skippedCount: number }>;
+  onBatchUpdateSources?: (
+    sourceIds: string[],
+    patch: {
+      status?: DataSourceStatus;
+      providerType?: ProviderType;
+      notes?: string;
+      trackedParams?: string[];
+      trackedParamsMode?: 'replace' | 'append';
+      redirectCompleteUrl?: string;
+      redirectTerminateUrl?: string;
+      redirectQuotafullUrl?: string;
+      callbackUrl?: string;
+      customFaulStatus?: 'operational' | 'maintenance';
+    }
+  ) => Promise<void>;
+  onBatchDeleteSources?: (sourceIds: string[]) => Promise<void>;
   onSaveSource: (payload: {
     id?: string;
     createdAt?: unknown;
@@ -103,7 +126,10 @@ export function DataSourcesConsole({
   userRole = 'regular_user',
   onOpenJumperHub,
   onOpenProviderSurveys,
+  onOpenExportConfigs,
   onBatchImportSources,
+  onBatchUpdateSources,
+  onBatchDeleteSources,
   onSaveSource,
   onDeleteSource,
   onCopyLink,
@@ -122,12 +148,27 @@ export function DataSourcesConsole({
   const [sourceProbes, setSourceProbes] = useState<Record<string, SourceProbeState>>({});
   const [probingAllSources, setProbingAllSources] = useState(false);
 
+  // Multi-select bulk actions state
+  const [selectedSourceIds, setSelectedSourceIds] = useState<Set<string>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkProvider, setBulkProvider] = useState<ProviderType | ''>('');
+  const [bulkDeleteConfirm, setBulkDeleteConfirm] = useState(false);
+  const [bulkEditOpen, setBulkEditOpen] = useState(false);
+  const [bulkEditStatus, setBulkEditStatus] = useState<'skip' | DataSourceStatus>('skip');
+  const [bulkEditProvider, setBulkEditProvider] = useState<'' | ProviderType>('');
+  const [bulkEditParamsMode, setBulkEditParamsMode] = useState<'skip' | 'append' | 'replace'>('skip');
+  const [bulkEditParamsText, setBulkEditParamsText] = useState('');
+  const [bulkEditCompleteUrl, setBulkEditCompleteUrl] = useState('');
+  const [bulkEditTermUrl, setBulkEditTermUrl] = useState('');
+  const [bulkEditQfUrl, setBulkEditQfUrl] = useState('');
+  const [bulkEditCallbackUrl, setBulkEditCallbackUrl] = useState('');
+  const [bulkEditNotes, setBulkEditNotes] = useState('');
+
   // Admin Zero-Downtime API Key Rotation Modal
   const [keyRotationOpen, setKeyRotationOpen] = useState(false);
   const [keyRotationSource, setKeyRotationSource] = useState<DataSourceDoc | null>(null);
 
-  const isAdmin =
-    (user?.email || '').toLowerCase() === PRIMARY_ADMIN_EMAIL || userRole === 'admin';
+  const isAdmin = isAdminEmail(user?.email) || userRole === 'admin';
   const canManageSources = ROLE_DEFINITIONS[userRole]?.canManageDataSources ?? true;
 
   // Module form state
@@ -148,6 +189,14 @@ export function DataSourcesConsole({
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const valid = new Set(dataSources.map((s) => s.id));
+    setSelectedSourceIds((prev) => {
+      const next = new Set(Array.from(prev).filter((id) => valid.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [dataSources]);
 
   // URL Parser, Auto-Extractor & Live Probe state
   const [rawUrlInput, setRawUrlInput] = useState(SAMPLE_RAW_URL);
@@ -512,6 +561,16 @@ export function DataSourcesConsole({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onOpenExportConfigs && (
+            <button
+              type="button"
+              onClick={onOpenExportConfigs}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-sm font-medium text-slate-800 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Download className="w-4 h-4 text-slate-600" />
+              <span>Export Configs</span>
+            </button>
+          )}
           {canManageSources && onOpenProviderSurveys && (
             <button
               type="button"
@@ -698,144 +757,410 @@ export function DataSourcesConsole({
             )}
           </div>
         ) : (
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
-                    <th className="py-3 px-5">Source Name</th>
-                    <th className="py-3 px-4 whitespace-nowrap">Provider</th>
-                    <th className="py-3 px-4 whitespace-nowrap">Tracked Params</th>
-                    <th className="py-3 px-4 whitespace-nowrap">Status</th>
-                    <th className="py-3 px-5 text-right whitespace-nowrap">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 text-sm">
-                  {dataSources.map((src) => {
-                    const probe = sourceProbes[src.id];
-                    const hasHttpUrl = /^https?:\/\//i.test(src.baseUrl);
-                    return (
-                      <tr key={src.id} className="hover:bg-slate-50/70 transition-colors">
-                        <td className="py-3.5 px-5 min-w-[220px]">
-                          <p className="font-medium text-slate-900">{src.name}</p>
-                          {src.baseUrl && (
-                            <p className="font-mono text-xs text-slate-500 truncate max-w-sm mt-0.5">
-                              {src.baseUrl}
-                            </p>
-                          )}
-                          {probe && !probe.checking && (
-                            <p
-                              className={`font-mono text-[11px] mt-0.5 tabular-nums ${
-                                probe.verified ? 'text-emerald-700' : 'text-amber-700'
+          <div className="space-y-4">
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                      <th className="py-3 pl-5 pr-2 w-9">
+                        <input
+                          type="checkbox"
+                          checked={
+                            dataSources.length > 0 &&
+                            dataSources.every((s) => selectedSourceIds.has(s.id))
+                          }
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedSourceIds(new Set(dataSources.map((s) => s.id)));
+                            } else {
+                              setSelectedSourceIds(new Set());
+                            }
+                            setBulkDeleteConfirm(false);
+                          }}
+                          aria-label="Select all data sources"
+                          className="rounded border-slate-300 text-slate-900 cursor-pointer"
+                        />
+                      </th>
+                      <th className="py-3 px-4">Source Name</th>
+                      <th className="py-3 px-4 whitespace-nowrap">Provider</th>
+                      <th className="py-3 px-4 whitespace-nowrap">Tracked Params</th>
+                      <th className="py-3 px-4 whitespace-nowrap">Status</th>
+                      <th className="py-3 px-5 text-right whitespace-nowrap">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 text-sm">
+                    {dataSources.map((src) => {
+                      const probe = sourceProbes[src.id];
+                      const hasHttpUrl = /^https?:\/\//i.test(src.baseUrl);
+                      const isSelected = selectedSourceIds.has(src.id);
+                      const isCustomFaul = src.defaultParams?.__faul_custom === '1';
+                      const isFaulMaint = src.defaultParams?.__faul_status === 'maintenance';
+                      return (
+                        <tr
+                          key={src.id}
+                          className={`hover:bg-slate-50/70 transition-colors ${
+                            isSelected ? 'bg-slate-50' : ''
+                          }`}
+                        >
+                          <td className="py-3.5 pl-5 pr-2 align-top">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={(e) => {
+                                setSelectedSourceIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (e.target.checked) next.add(src.id);
+                                  else next.delete(src.id);
+                                  return next;
+                                });
+                                setBulkDeleteConfirm(false);
+                              }}
+                              aria-label={`Select ${src.name}`}
+                              className="rounded border-slate-300 text-slate-900 cursor-pointer mt-1"
+                            />
+                          </td>
+                          <td className="py-3.5 px-4 min-w-[220px]">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <p className="font-medium text-slate-900">{src.name}</p>
+                              {isCustomFaul && (
+                                <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded">
+                                  Custom Jumper
+                                </span>
+                              )}
+                              {isFaulMaint && (
+                                <span className="text-[10px] font-semibold text-red-700 bg-red-50 border border-red-200 px-1.5 py-0.5 rounded">
+                                  Maintenance
+                                </span>
+                              )}
+                            </div>
+                            {src.baseUrl && (
+                              <p className="font-mono text-xs text-slate-500 truncate max-w-sm mt-0.5">
+                                {src.baseUrl}
+                              </p>
+                            )}
+                            {probe && !probe.checking && (
+                              <p
+                                className={`font-mono text-[11px] mt-0.5 tabular-nums ${
+                                  probe.verified ? 'text-emerald-700' : 'text-amber-700'
+                                }`}
+                              >
+                                {probe.verified
+                                  ? `Live HTTP ${probe.httpStatus} · ${probe.latencyMs}ms`
+                                  : probe.error || `HTTP ${probe.httpStatus || 'ERR'} (${probe.status})`}
+                              </p>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 text-xs text-slate-700 whitespace-nowrap">
+                            {src.providerType}
+                          </td>
+                          <td className="py-3.5 px-4 font-mono text-xs text-slate-600">
+                            {src.trackedParams.join(' · ') || '—'}
+                          </td>
+                          <td className="py-3.5 px-4 whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 text-xs font-semibold rounded border ${
+                                src.status === 'active'
+                                  ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                                  : src.status === 'maintenance'
+                                  ? 'text-amber-800 bg-amber-50 border-amber-300'
+                                  : 'text-slate-700 bg-slate-100 border-slate-200'
                               }`}
                             >
-                              {probe.verified
-                                ? `Live HTTP ${probe.httpStatus} · ${probe.latencyMs}ms`
-                                : probe.error || `HTTP ${probe.httpStatus || 'ERR'} (${probe.status})`}
-                            </p>
-                          )}
-                        </td>
-                        <td className="py-3.5 px-4 text-xs text-slate-700 whitespace-nowrap">
-                          {src.providerType}
-                        </td>
-                        <td className="py-3.5 px-4 font-mono text-xs text-slate-600">
-                          {src.trackedParams.join(' · ') || '—'}
-                        </td>
-                        <td className="py-3.5 px-4 whitespace-nowrap">
-                          <span
-                            className={`text-xs font-semibold ${
-                              src.status === 'active' ? 'text-emerald-700' : 'text-amber-700'
-                            }`}
-                          >
-                            {src.status === 'active' ? 'Active' : 'Paused'}
-                          </span>
-                        </td>
-                        <td className="py-3.5 px-5 text-right whitespace-nowrap">
-                          {confirmDeleteId === src.id ? (
-                            <div className="inline-flex items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await onDeleteSource(src.id);
-                                  setConfirmDeleteId(null);
-                                }}
-                                className="px-2.5 py-1 text-xs font-medium text-white bg-red-600 rounded hover:bg-red-700 cursor-pointer"
-                              >
-                                Delete
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteId(null)}
-                                className="px-2 py-1 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
-                              >
-                                Cancel
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="inline-flex items-center gap-1.5">
-                              {hasHttpUrl && (
+                              {src.status === 'active'
+                                ? 'Active'
+                                : src.status === 'maintenance'
+                                ? 'Maintenance'
+                                : 'Paused'}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                            {confirmDeleteId === src.id ? (
+                              <div className="inline-flex items-center gap-2">
                                 <button
                                   type="button"
-                                  disabled={probe?.checking}
-                                  onClick={() => handleProbeSingleSource(src)}
-                                  className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md cursor-pointer disabled:opacity-50"
-                                  title="Probe endpoint HTTP status"
+                                  onClick={async () => {
+                                    await onDeleteSource(src.id);
+                                    setConfirmDeleteId(null);
+                                  }}
+                                  className="px-2.5 py-1 text-xs font-medium text-white bg-red-600 rounded hover:bg-red-700 cursor-pointer"
                                 >
-                                  {probe?.checking ? 'Probing...' : 'Probe'}
+                                  Delete
                                 </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSelectedSourceId(src.id);
-                                  setActiveView('parser');
-                                }}
-                                className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md cursor-pointer"
-                              >
-                                Build Link
-                              </button>
-                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="px-2 py-1 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="inline-flex items-center gap-1.5">
+                                {hasHttpUrl && (
+                                  <button
+                                    type="button"
+                                    disabled={probe?.checking}
+                                    onClick={() => handleProbeSingleSource(src)}
+                                    className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md cursor-pointer disabled:opacity-50"
+                                    title="Probe endpoint HTTP status"
+                                  >
+                                    {probe?.checking ? 'Probing...' : 'Probe'}
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    setKeyRotationSource(src);
-                                    setKeyRotationOpen(true);
+                                    setSelectedSourceId(src.id);
+                                    setActiveView('parser');
                                   }}
                                   className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md cursor-pointer"
-                                  title="Rotate API key for this integration"
                                 >
-                                  Keys
+                                  Build Link
                                 </button>
-                              )}
-                              {canManageSources && (
-                                <>
+                                {isAdmin && (
                                   <button
                                     type="button"
-                                    onClick={() => openEditModal(src)}
-                                    className="p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-md cursor-pointer"
-                                    aria-label={`Edit ${src.name}`}
+                                    onClick={() => {
+                                      setKeyRotationSource(src);
+                                      setKeyRotationOpen(true);
+                                    }}
+                                    className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md cursor-pointer"
+                                    title="Rotate API key for this integration"
                                   >
-                                    <Pencil className="w-4 h-4" />
+                                    Keys
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteId(src.id)}
-                                    className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md cursor-pointer"
-                                    aria-label={`Delete ${src.name}`}
-                                  >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
-                                </>
-                              )}
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                                )}
+                                {canManageSources && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditModal(src)}
+                                      className="p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-md cursor-pointer"
+                                      aria-label={`Edit ${src.name}`}
+                                    >
+                                      <Pencil className="w-4 h-4" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteId(src.id)}
+                                      className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md cursor-pointer"
+                                      aria-label={`Delete ${src.name}`}
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
+
+            {selectedSourceIds.size > 0 && (
+              <BulkActionBar
+                selectedCount={selectedSourceIds.size}
+                entityLabel="data source(s)"
+                variant="light"
+                onClearSelection={() => {
+                  setSelectedSourceIds(new Set());
+                  setBulkDeleteConfirm(false);
+                }}
+              >
+                {canManageSources && onBatchUpdateSources && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={bulkBusy}
+                      onClick={async () => {
+                        setBulkBusy(true);
+                        try {
+                          await onBatchUpdateSources(Array.from(selectedSourceIds), {
+                            status: 'active',
+                          });
+                          setSelectedSourceIds(new Set());
+                        } finally {
+                          setBulkBusy(false);
+                        }
+                      }}
+                      className="px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Set Active
+                    </button>
+                    <button
+                      type="button"
+                      disabled={bulkBusy}
+                      onClick={async () => {
+                        setBulkBusy(true);
+                        try {
+                          await onBatchUpdateSources(Array.from(selectedSourceIds), {
+                            status: 'maintenance',
+                          });
+                          setSelectedSourceIds(new Set());
+                        } finally {
+                          setBulkBusy(false);
+                        }
+                      }}
+                      className="px-2.5 py-1.5 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded-lg hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Set Maintenance
+                    </button>
+                    <button
+                      type="button"
+                      disabled={bulkBusy}
+                      onClick={async () => {
+                        setBulkBusy(true);
+                        try {
+                          await onBatchUpdateSources(Array.from(selectedSourceIds), {
+                            status: 'paused',
+                          });
+                          setSelectedSourceIds(new Set());
+                        } finally {
+                          setBulkBusy(false);
+                        }
+                      }}
+                      className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Set Paused
+                    </button>
+                    <button
+                      type="button"
+                      disabled={bulkBusy}
+                      onClick={() => {
+                        setBulkEditStatus('skip');
+                        setBulkEditProvider('');
+                        setBulkEditParamsMode('skip');
+                        setBulkEditParamsText('');
+                        setBulkEditCompleteUrl('');
+                        setBulkEditTermUrl('');
+                        setBulkEditQfUrl('');
+                        setBulkEditCallbackUrl('');
+                        setBulkEditNotes('');
+                        setBulkEditOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>Bulk Edit...</span>
+                    </button>
+                    <div className="inline-flex items-center gap-1">
+                      <select
+                        value={bulkProvider}
+                        onChange={(e) => setBulkProvider(e.target.value as ProviderType | '')}
+                        aria-label="Bulk assign provider"
+                        className="px-2 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-800"
+                      >
+                        <option value="">Provider...</option>
+                        {PROVIDERS.map((p) => (
+                          <option key={p} value={p}>
+                            {p}
+                          </option>
+                        ))}
+                      </select>
+                      {bulkProvider && (
+                        <button
+                          type="button"
+                          disabled={bulkBusy}
+                          onClick={async () => {
+                            setBulkBusy(true);
+                            try {
+                              await onBatchUpdateSources(Array.from(selectedSourceIds), {
+                                providerType: bulkProvider,
+                              });
+                              setBulkProvider('');
+                              setSelectedSourceIds(new Set());
+                            } finally {
+                              setBulkBusy(false);
+                            }
+                          }}
+                          className="px-2.5 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          Apply
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const selected = dataSources.filter((s) => selectedSourceIds.has(s.id));
+                    const bundle = buildWorkspaceConfigBundle({
+                      exportedBy: user?.email || 'admin',
+                      dataSources: selected,
+                      surveys: [],
+                      webhooks: [],
+                      routers: [],
+                    });
+                    downloadJsonBundle(bundle, `selected-data-sources-${selected.length}.json`);
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Export JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const selected = dataSources.filter((s) => selectedSourceIds.has(s.id));
+                    exportCatalogToCsvTables({
+                      table: 'data_sources',
+                      dataSources: selected,
+                      surveys: [],
+                      webhooks: [],
+                    });
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Export CSV
+                </button>
+
+                {canManageSources && onBatchDeleteSources && (
+                  bulkDeleteConfirm ? (
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={bulkBusy}
+                        onClick={async () => {
+                          setBulkBusy(true);
+                          try {
+                            await onBatchDeleteSources(Array.from(selectedSourceIds));
+                            setSelectedSourceIds(new Set());
+                            setBulkDeleteConfirm(false);
+                          } finally {
+                            setBulkBusy(false);
+                          }
+                        }}
+                        className="px-2.5 py-1.5 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {bulkBusy ? 'Deleting...' : `Confirm Delete (${selectedSourceIds.size})`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBulkDeleteConfirm(false)}
+                        className="px-2 py-1 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setBulkDeleteConfirm(true)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete Selected</span>
+                    </button>
+                  )
+                )}
+              </BulkActionBar>
+            )}
           </div>
         )
       ) : (
@@ -1299,6 +1624,7 @@ export function DataSourcesConsole({
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
                   >
                     <option value="active">Active</option>
+                    <option value="maintenance">Maintenance</option>
                     <option value="paused">Paused</option>
                   </select>
                 </div>
@@ -1536,6 +1862,204 @@ export function DataSourcesConsole({
                 className="px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
               >
                 {batchImporting ? 'Importing...' : 'Import Valid URLs'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {bulkEditOpen && onBatchUpdateSources && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h2 className="font-display text-lg font-bold text-slate-900">
+                  Bulk Edit {selectedSourceIds.size} Data Source(s)
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Only fields you fill in or change will be updated across selected modules.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBulkEditOpen(false)}
+                className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md cursor-pointer"
+                aria-label="Close bulk edit modal"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Status Override
+                </label>
+                <select
+                  value={bulkEditStatus}
+                  onChange={(e) => setBulkEditStatus(e.target.value as 'skip' | DataSourceStatus)}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                >
+                  <option value="skip">Keep existing status</option>
+                  <option value="active">Active</option>
+                  <option value="maintenance">Maintenance</option>
+                  <option value="paused">Paused</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Provider Override
+                </label>
+                <select
+                  value={bulkEditProvider}
+                  onChange={(e) => setBulkEditProvider(e.target.value as '' | ProviderType)}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                >
+                  <option value="">Keep existing provider</option>
+                  {PROVIDERS.map((p) => (
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-1">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-medium text-slate-700">
+                  Tracked Query Parameters
+                </label>
+                <select
+                  value={bulkEditParamsMode}
+                  onChange={(e) =>
+                    setBulkEditParamsMode(e.target.value as 'skip' | 'append' | 'replace')
+                  }
+                  className="px-2 py-1 text-[11px] border border-slate-200 rounded bg-slate-50"
+                >
+                  <option value="skip">Keep existing</option>
+                  <option value="append">Append params</option>
+                  <option value="replace">Replace params</option>
+                </select>
+              </div>
+              {bulkEditParamsMode !== 'skip' && (
+                <input
+                  type="text"
+                  value={bulkEditParamsText}
+                  onChange={(e) => setBulkEditParamsText(e.target.value)}
+                  placeholder="pid, psid, mid, sid, hash"
+                  className="w-full px-3 py-2 font-mono text-xs border border-slate-200 rounded-lg"
+                />
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">
+                  Complete Redirect URL (optional)
+                </label>
+                <input
+                  type="url"
+                  value={bulkEditCompleteUrl}
+                  onChange={(e) => setBulkEditCompleteUrl(e.target.value)}
+                  placeholder="Leave blank to keep existing"
+                  className="w-full px-3 py-1.5 font-mono text-xs border border-slate-200 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">
+                  Terminate Redirect URL (optional)
+                </label>
+                <input
+                  type="url"
+                  value={bulkEditTermUrl}
+                  onChange={(e) => setBulkEditTermUrl(e.target.value)}
+                  placeholder="Leave blank to keep existing"
+                  className="w-full px-3 py-1.5 font-mono text-xs border border-slate-200 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">
+                  Quotafull Redirect URL (optional)
+                </label>
+                <input
+                  type="url"
+                  value={bulkEditQfUrl}
+                  onChange={(e) => setBulkEditQfUrl(e.target.value)}
+                  placeholder="Leave blank to keep existing"
+                  className="w-full px-3 py-1.5 font-mono text-xs border border-slate-200 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">
+                  S2S Callback URL (optional)
+                </label>
+                <input
+                  type="url"
+                  value={bulkEditCallbackUrl}
+                  onChange={(e) => setBulkEditCallbackUrl(e.target.value)}
+                  placeholder="Leave blank to keep existing"
+                  className="w-full px-3 py-1.5 font-mono text-xs border border-slate-200 rounded-md"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Notes Override (optional)
+              </label>
+              <textarea
+                rows={2}
+                value={bulkEditNotes}
+                onChange={(e) => setBulkEditNotes(e.target.value)}
+                placeholder="Leave blank to keep existing notes"
+                className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setBulkEditOpen(false)}
+                className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={bulkBusy}
+                onClick={async () => {
+                  const patch: Parameters<typeof onBatchUpdateSources>[1] = {};
+                  if (bulkEditStatus !== 'skip') patch.status = bulkEditStatus;
+                  if (bulkEditProvider) patch.providerType = bulkEditProvider;
+                  if (bulkEditParamsMode !== 'skip' && bulkEditParamsText.trim()) {
+                    patch.trackedParams = bulkEditParamsText
+                      .split(',')
+                      .map((p) => p.trim())
+                      .filter(Boolean);
+                    patch.trackedParamsMode = bulkEditParamsMode;
+                  }
+                  if (bulkEditCompleteUrl.trim()) patch.redirectCompleteUrl = bulkEditCompleteUrl.trim();
+                  if (bulkEditTermUrl.trim()) patch.redirectTerminateUrl = bulkEditTermUrl.trim();
+                  if (bulkEditQfUrl.trim()) patch.redirectQuotafullUrl = bulkEditQfUrl.trim();
+                  if (bulkEditCallbackUrl.trim()) patch.callbackUrl = bulkEditCallbackUrl.trim();
+                  if (bulkEditNotes.trim()) patch.notes = bulkEditNotes.trim();
+                  if (Object.keys(patch).length === 0) {
+                    setBulkEditOpen(false);
+                    return;
+                  }
+                  setBulkBusy(true);
+                  try {
+                    await onBatchUpdateSources(Array.from(selectedSourceIds), patch);
+                    setBulkEditOpen(false);
+                    setSelectedSourceIds(new Set());
+                  } finally {
+                    setBulkBusy(false);
+                  }
+                }}
+                className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+              >
+                {bulkBusy ? 'Updating...' : `Apply to ${selectedSourceIds.size} Source(s)`}
               </button>
             </div>
           </div>

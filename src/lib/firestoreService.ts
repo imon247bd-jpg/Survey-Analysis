@@ -8,6 +8,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -18,13 +19,18 @@ import {
 } from 'firebase/firestore';
 import {
   SCHEMA_LIMITS,
+  type AuthorizedDomainCategory,
+  type AuthorizedDomainDoc,
+  type AuthorizedDomainStatus,
   type DataSourceDoc,
   type DataSourceStatus,
   type ProviderType,
   type ResponsePriority,
+  type RouterKeyDoc,
   type SurveyDoc,
   type SurveyQuestion,
   type SurveyResponseDoc,
+  type SurveyStatus,
   type TeamInviteDoc,
   type UserProfileDoc,
   type UserRole,
@@ -34,7 +40,14 @@ import { BAUL_ROUTER_MODULES } from '../data/baulRoutersData';
 import type { ProviderSurveyTemplate } from '../data/providerSurveysData';
 import { db, handleFirestoreError, OperationType } from './firebase';
 
-export const PRIMARY_ADMIN_EMAIL = 'imon247bd@gmail.com';
+export const SYNCED_ADMIN_EMAILS = ['imon247bd@gmail.com', 'muhaminuli@gmail.com'] as const;
+export const PRIMARY_ADMIN_EMAIL = SYNCED_ADMIN_EMAILS[0];
+
+export function isAdminEmail(email?: string | null): boolean {
+  const normalized = (email || '').trim().toLowerCase();
+  if (!normalized) return false;
+  return SYNCED_ADMIN_EMAILS.some((adminEmail) => adminEmail === normalized);
+}
 
 function makeSafeId(prefix: string): string {
   const rand =
@@ -97,7 +110,7 @@ function sanitizeQuestions(questions: SurveyQuestion[]): SurveyQuestion[] {
 async function resolveAssignedRoleForEmail(email: string | null | undefined): Promise<UserRole | null> {
   const normalized = (email || '').trim().toLowerCase();
   if (!normalized) return null;
-  if (normalized === PRIMARY_ADMIN_EMAIL) return 'admin';
+  if (isAdminEmail(normalized)) return 'admin';
   try {
     const q = query(
       collection(db, 'teamInvites'),
@@ -120,7 +133,7 @@ export async function ensureUserProfile(user: User): Promise<UserProfileDoc> {
   try {
     const ref = doc(db, 'users', user.uid);
     const snap = await getDoc(ref);
-    const isAdmin = (user.email || '').toLowerCase() === PRIMARY_ADMIN_EMAIL;
+    const isAdmin = isAdminEmail(user.email);
     const invitedRole = await resolveAssignedRoleForEmail(user.email);
     const effectiveRole: UserRole = isAdmin ? 'admin' : invitedRole || 'regular_user';
 
@@ -187,15 +200,15 @@ export async function getSurveyResponseCount(surveyId: string): Promise<number> 
 
 export async function listUserSurveys(
   uid: string,
-  limitCount: number = 50
+  limitCount: number = 50,
+  isSharedAdmin: boolean = false
 ): Promise<SurveyDoc[]> {
   const path = 'surveys';
   try {
-    const q = query(
-      collection(db, 'surveys'),
-      where('ownerId', '==', uid),
-      limit(Math.min(limitCount, 100))
-    );
+    const bounded = Math.min(limitCount, 100);
+    const q = isSharedAdmin
+      ? query(collection(db, 'surveys'), limit(bounded))
+      : query(collection(db, 'surveys'), where('ownerId', '==', uid), limit(bounded));
     const snap = await getDocs(q);
     const surveys = snap.docs
       .map((d) => d.data() as SurveyDoc)
@@ -225,6 +238,30 @@ export async function listUserSurveys(
   }
 }
 
+export function subscribeUserSurveys(
+  uid: string,
+  isSharedAdmin: boolean,
+  onData: (surveys: SurveyDoc[]) => void
+): () => void {
+  const path = 'surveys';
+  const q = isSharedAdmin
+    ? query(collection(db, 'surveys'), limit(100))
+    : query(collection(db, 'surveys'), where('ownerId', '==', uid), limit(100));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => d.data() as SurveyDoc)
+        .sort((a, b) => toMillis(b.updatedAt) - toMillis(a.updatedAt));
+      onData(items);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
 export async function getSurveyById(surveyId: string): Promise<SurveyDoc | null> {
   const cleanId = surveyId.replace(/[^a-zA-Z0-9_-]/g, '');
   if (!cleanId) return null;
@@ -242,6 +279,7 @@ export async function saveSurvey(
   uid: string,
   input: Omit<SurveyDoc, 'id' | 'ownerId' | 'createdAt' | 'updatedAt' | 'responseCount'> & {
     id?: string;
+    ownerId?: string;
     createdAt?: unknown;
   }
 ): Promise<SurveyDoc> {
@@ -253,7 +291,7 @@ export async function saveSurvey(
 
   const payload: SurveyDoc = {
     id: surveyId,
-    ownerId: uid,
+    ownerId: isNew ? uid : input.ownerId || uid,
     title: clampStr(input.title, SCHEMA_LIMITS.TITLE_MAX) || 'Untitled Survey',
     description: clampStr(input.description, SCHEMA_LIMITS.DESCRIPTION_MAX),
     status: input.status,
@@ -306,14 +344,15 @@ export async function deleteSurvey(surveyId: string): Promise<void> {
   }
 }
 
-export async function listUserDataSources(uid: string): Promise<DataSourceDoc[]> {
+export async function listUserDataSources(
+  uid: string,
+  isSharedAdmin: boolean = false
+): Promise<DataSourceDoc[]> {
   const path = 'dataSources';
   try {
-    const q = query(
-      collection(db, 'dataSources'),
-      where('ownerId', '==', uid),
-      limit(100)
-    );
+    const q = isSharedAdmin
+      ? query(collection(db, 'dataSources'), limit(100))
+      : query(collection(db, 'dataSources'), where('ownerId', '==', uid), limit(100));
     const snap = await getDocs(q);
     return snap.docs
       .map((d) => d.data() as DataSourceDoc)
@@ -321,6 +360,30 @@ export async function listUserDataSources(uid: string): Promise<DataSourceDoc[]>
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeUserDataSources(
+  uid: string,
+  isSharedAdmin: boolean,
+  onData: (sources: DataSourceDoc[]) => void
+): () => void {
+  const path = 'dataSources';
+  const q = isSharedAdmin
+    ? query(collection(db, 'dataSources'), limit(100))
+    : query(collection(db, 'dataSources'), where('ownerId', '==', uid), limit(100));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => d.data() as DataSourceDoc)
+        .sort((a, b) => toMillis(b.updatedAt) - toMillis(a.updatedAt));
+      onData(items);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
 }
 
 export async function getDataSourcePublicFallback(sourceId: string): Promise<DataSourceDoc | null> {
@@ -338,6 +401,7 @@ export async function saveDataSource(
   uid: string,
   input: Omit<DataSourceDoc, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> & {
     id?: string;
+    ownerId?: string;
     createdAt?: unknown;
   }
 ): Promise<DataSourceDoc> {
@@ -363,7 +427,7 @@ export async function saveDataSource(
 
   const payload: DataSourceDoc = {
     id: sourceId,
-    ownerId: uid,
+    ownerId: isNew ? uid : input.ownerId || uid,
     name: clampStr(input.name, SCHEMA_LIMITS.SOURCE_NAME_MAX) || 'Untitled Data Source',
     providerType: input.providerType,
     baseUrl: clampStr(input.baseUrl, SCHEMA_LIMITS.URL_MAX),
@@ -412,6 +476,204 @@ export async function deleteDataSource(sourceId: string): Promise<void> {
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+export async function batchUpdateSurveys(
+  surveyIds: string[],
+  patch: {
+    status?: SurveyStatus;
+    defaultSourceId?: string;
+    completionMessage?: string;
+    redirectUrl?: string;
+  }
+): Promise<number> {
+  const cleanIds = Array.from(
+    new Set(surveyIds.map((id) => id.replace(/[^a-zA-Z0-9_-]/g, '')).filter(Boolean))
+  );
+  if (cleanIds.length === 0) return 0;
+
+  const updateFields: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (patch.status && ['draft', 'published', 'archived'].includes(patch.status)) {
+    updateFields.status = patch.status;
+  }
+  if (patch.defaultSourceId !== undefined) {
+    updateFields.defaultSourceId = clampStr(patch.defaultSourceId, SCHEMA_LIMITS.ID_MAX);
+  }
+  if (patch.completionMessage !== undefined) {
+    updateFields.completionMessage = clampStr(
+      patch.completionMessage,
+      SCHEMA_LIMITS.COMPLETION_MSG_MAX
+    );
+  }
+  if (patch.redirectUrl !== undefined) {
+    updateFields.redirectUrl = clampStr(patch.redirectUrl, SCHEMA_LIMITS.URL_MAX);
+  }
+
+  const path = 'surveys/batchUpdate';
+  const CHUNK = 200;
+  for (let i = 0; i < cleanIds.length; i += CHUNK) {
+    const slice = cleanIds.slice(i, i + CHUNK);
+    const batch = writeBatch(db);
+    slice.forEach((id) => {
+      batch.update(doc(db, 'surveys', id), updateFields);
+    });
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+  return cleanIds.length;
+}
+
+export async function batchDeleteSurveys(surveyIds: string[]): Promise<number> {
+  const cleanIds = Array.from(
+    new Set(surveyIds.map((id) => id.replace(/[^a-zA-Z0-9_-]/g, '')).filter(Boolean))
+  );
+  if (cleanIds.length === 0) return 0;
+
+  const path = 'surveys/batchDelete';
+  const CHUNK = 200;
+  for (let i = 0; i < cleanIds.length; i += CHUNK) {
+    const slice = cleanIds.slice(i, i + CHUNK);
+    const batch = writeBatch(db);
+    slice.forEach((id) => {
+      batch.delete(doc(db, 'surveys', id));
+    });
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }
+  return cleanIds.length;
+}
+
+export async function batchUpdateDataSources(
+  sourceIds: string[],
+  patch: {
+    status?: DataSourceStatus;
+    providerType?: ProviderType;
+    customFaulStatus?: 'operational' | 'maintenance';
+    notes?: string;
+    trackedParams?: string[];
+    trackedParamsMode?: 'replace' | 'append';
+    redirectCompleteUrl?: string;
+    redirectTerminateUrl?: string;
+    redirectQuotafullUrl?: string;
+    callbackUrl?: string;
+  },
+  existingSources: DataSourceDoc[] = []
+): Promise<number> {
+  const cleanIds = Array.from(
+    new Set(sourceIds.map((id) => id.replace(/[^a-zA-Z0-9_-]/g, '')).filter(Boolean))
+  );
+  if (cleanIds.length === 0) return 0;
+
+  const sourceMap = new Map(existingSources.map((s) => [s.id, s]));
+  const path = 'dataSources/batchUpdate';
+  const CHUNK = 200;
+  for (let i = 0; i < cleanIds.length; i += CHUNK) {
+    const slice = cleanIds.slice(i, i + CHUNK);
+    const batch = writeBatch(db);
+    slice.forEach((id) => {
+      const existing = sourceMap.get(id);
+      const updateFields: Record<string, unknown> = {
+        updatedAt: serverTimestamp(),
+      };
+      if (patch.status && ['active', 'paused', 'maintenance'].includes(patch.status)) {
+        updateFields.status = patch.status;
+        if (existing?.defaultParams?.__faul_kind) {
+          const nextDefaults: Record<string, string> = { ...(existing.defaultParams || {}) };
+          nextDefaults.__faul_status =
+            patch.status === 'maintenance' || patch.status === 'paused'
+              ? 'maintenance'
+              : 'operational';
+          updateFields.defaultParams = nextDefaults;
+        }
+      }
+      if (
+        patch.providerType &&
+        ['Cint', 'Samplicio', 'Spectrum', 'Qualtrics', 'Dynata', 'Custom'].includes(
+          patch.providerType
+        )
+      ) {
+        updateFields.providerType = patch.providerType;
+      }
+      if (patch.notes !== undefined) {
+        updateFields.notes = clampStr(patch.notes, SCHEMA_LIMITS.NOTES_MAX);
+      }
+      if (patch.redirectCompleteUrl !== undefined) {
+        updateFields.redirectCompleteUrl = clampStr(
+          patch.redirectCompleteUrl,
+          SCHEMA_LIMITS.URL_MAX
+        );
+      }
+      if (patch.redirectTerminateUrl !== undefined) {
+        updateFields.redirectTerminateUrl = clampStr(
+          patch.redirectTerminateUrl,
+          SCHEMA_LIMITS.URL_MAX
+        );
+      }
+      if (patch.redirectQuotafullUrl !== undefined) {
+        updateFields.redirectQuotafullUrl = clampStr(
+          patch.redirectQuotafullUrl,
+          SCHEMA_LIMITS.URL_MAX
+        );
+      }
+      if (patch.callbackUrl !== undefined) {
+        updateFields.callbackUrl = clampStr(patch.callbackUrl, SCHEMA_LIMITS.URL_MAX);
+      }
+      if (Array.isArray(patch.trackedParams)) {
+        const cleanPatchParams = patch.trackedParams
+          .map((p) => clampStr(p, SCHEMA_LIMITS.PARAM_KEY_MAX))
+          .filter(Boolean);
+        const merged =
+          patch.trackedParamsMode === 'append' && existing
+            ? Array.from(new Set([...(existing.trackedParams || []), ...cleanPatchParams]))
+            : Array.from(new Set(cleanPatchParams));
+        updateFields.trackedParams = merged.slice(0, SCHEMA_LIMITS.MAX_TRACKED_PARAMS);
+      }
+      if (patch.customFaulStatus && existing) {
+        const nextDefaults: Record<string, string> = { ...(existing.defaultParams || {}) };
+        nextDefaults.__faul_status = patch.customFaulStatus;
+        updateFields.defaultParams = nextDefaults;
+        updateFields.status = patch.customFaulStatus === 'maintenance' ? 'maintenance' : 'active';
+      }
+      batch.update(doc(db, 'dataSources', id), updateFields);
+    });
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+  return cleanIds.length;
+}
+
+export async function batchDeleteDataSources(sourceIds: string[]): Promise<number> {
+  const cleanIds = Array.from(
+    new Set(sourceIds.map((id) => id.replace(/[^a-zA-Z0-9_-]/g, '')).filter(Boolean))
+  );
+  if (cleanIds.length === 0) return 0;
+
+  const path = 'dataSources/batchDelete';
+  const CHUNK = 200;
+  for (let i = 0; i < cleanIds.length; i += CHUNK) {
+    const slice = cleanIds.slice(i, i + CHUNK);
+    const batch = writeBatch(db);
+    slice.forEach((id) => {
+      batch.delete(doc(db, 'dataSources', id));
+    });
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }
+  return cleanIds.length;
 }
 
 export interface BatchDataSourceInput {
@@ -841,6 +1103,33 @@ export async function deleteSurveyResponse(surveyId: string, responseId: string)
   }
 }
 
+export async function batchDeleteSurveyResponses(
+  surveyId: string,
+  responseIds: string[]
+): Promise<number> {
+  const cleanSurveyId = surveyId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const cleanIds = Array.from(
+    new Set(responseIds.map((id) => id.replace(/[^a-zA-Z0-9_-]/g, '')).filter(Boolean))
+  );
+  if (!cleanSurveyId || cleanIds.length === 0) return 0;
+
+  const path = `surveys/${cleanSurveyId}/responses/batchDelete`;
+  const CHUNK = 200;
+  for (let i = 0; i < cleanIds.length; i += CHUNK) {
+    const slice = cleanIds.slice(i, i + CHUNK);
+    const batch = writeBatch(db);
+    slice.forEach((respId) => {
+      batch.delete(doc(db, 'surveys', cleanSurveyId, 'responses', respId));
+    });
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }
+  return cleanIds.length;
+}
+
 export function sanitizeResponseTags(tags: string[] | undefined): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -903,6 +1192,8 @@ export async function batchUpdateResponseLabels(
     department?: string;
     addTags?: string[];
     removeTags?: string[];
+    replaceTags?: string[];
+    clearTags?: boolean;
   },
   currentResponses: SurveyResponseDoc[]
 ): Promise<void> {
@@ -916,6 +1207,8 @@ export async function batchUpdateResponseLabels(
   if (cleanIds.length === 0) return;
 
   const addTagsClean = sanitizeResponseTags(patchInput.addTags);
+  const replaceTagsClean =
+    patchInput.replaceTags !== undefined ? sanitizeResponseTags(patchInput.replaceTags) : undefined;
   const removeTagSet = new Set(
     (patchInput.removeTags || []).map((t) => t.trim().toLowerCase()).filter(Boolean)
   );
@@ -942,7 +1235,11 @@ export async function batchUpdateResponseLabels(
         updatePatch.department = clampStr(patchInput.department, SCHEMA_LIMITS.DEPARTMENT_MAX);
       }
 
-      if (addTagsClean.length > 0 || removeTagSet.size > 0) {
+      if (patchInput.clearTags) {
+        updatePatch.tags = [];
+      } else if (replaceTagsClean !== undefined) {
+        updatePatch.tags = replaceTagsClean;
+      } else if (addTagsClean.length > 0 || removeTagSet.size > 0) {
         const existing = respMap.get(respId)?.tags || [];
         const merged = existing.filter((t) => !removeTagSet.has(t.trim().toLowerCase()));
         updatePatch.tags = sanitizeResponseTags([...merged, ...addTagsClean]);
@@ -1180,15 +1477,41 @@ export async function loadStarterWorkspacePack(uid: string): Promise<{
   }
 }
 
-export async function listWebhooks(uid: string): Promise<WebhookConfig[]> {
+export async function listWebhooks(
+  uid: string,
+  isSharedAdmin: boolean = false
+): Promise<WebhookConfig[]> {
   const path = 'webhooks';
   try {
-    const q = query(collection(db, 'webhooks'), where('ownerId', '==', uid), limit(50));
+    const q = isSharedAdmin
+      ? query(collection(db, 'webhooks'), limit(50))
+      : query(collection(db, 'webhooks'), where('ownerId', '==', uid), limit(50));
     const snap = await getDocs(q);
     return snap.docs.map((d) => d.data() as WebhookConfig);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeWebhooks(
+  uid: string,
+  isSharedAdmin: boolean,
+  onData: (webhooks: WebhookConfig[]) => void
+): () => void {
+  const path = 'webhooks';
+  const q = isSharedAdmin
+    ? query(collection(db, 'webhooks'), limit(50))
+    : query(collection(db, 'webhooks'), where('ownerId', '==', uid), limit(50));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => d.data() as WebhookConfig));
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
 }
 
 function clampInt(val: number | undefined, fallback: number, min: number, max: number): number {
@@ -1198,7 +1521,7 @@ function clampInt(val: number | undefined, fallback: number, min: number, max: n
 
 export async function saveWebhook(
   uid: string,
-  input: Omit<WebhookConfig, 'id' | 'ownerId' | 'createdAt'> & { id?: string }
+  input: Omit<WebhookConfig, 'id' | 'ownerId' | 'createdAt'> & { id?: string; ownerId?: string }
 ): Promise<WebhookConfig> {
   const isNew = !input.id;
   const webhookId = input.id ? input.id.replace(/[^a-zA-Z0-9_-]/g, '') : makeSafeId('wh');
@@ -1225,7 +1548,7 @@ export async function saveWebhook(
 
   const payload: WebhookConfig = {
     id: webhookId,
-    ownerId: uid,
+    ownerId: isNew ? uid : input.ownerId || uid,
     name: clampStr(input.name, 100) || 'Slack / Webhook Notification',
     url: clampStr(input.url, SCHEMA_LIMITS.URL_MAX),
     event: input.event || 'survey.completed',
@@ -1264,6 +1587,91 @@ export async function deleteWebhook(webhookId: string): Promise<void> {
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+export async function batchUpdateWebhooks(
+  webhookIds: string[],
+  patch: {
+    active?: boolean;
+    rateLimitMaxPerMinute?: number;
+    burstLimit?: number;
+    dailyQuotaLimit?: number;
+  }
+): Promise<number> {
+  const cleanIds = Array.from(
+    new Set(webhookIds.map((id) => id.replace(/[^a-zA-Z0-9_-]/g, '')).filter(Boolean))
+  );
+  if (cleanIds.length === 0) return 0;
+
+  const updateFields: Record<string, unknown> = {};
+  if (typeof patch.active === 'boolean') {
+    updateFields.active = patch.active;
+  }
+  if (typeof patch.rateLimitMaxPerMinute === 'number') {
+    updateFields.rateLimitMaxPerMinute = clampInt(
+      patch.rateLimitMaxPerMinute,
+      30,
+      SCHEMA_LIMITS.WEBHOOK_RATE_MIN,
+      SCHEMA_LIMITS.WEBHOOK_RATE_MAX
+    );
+  }
+  if (typeof patch.burstLimit === 'number') {
+    updateFields.burstLimit = clampInt(
+      patch.burstLimit,
+      10,
+      SCHEMA_LIMITS.WEBHOOK_BURST_MIN,
+      SCHEMA_LIMITS.WEBHOOK_BURST_MAX
+    );
+  }
+  if (typeof patch.dailyQuotaLimit === 'number') {
+    updateFields.dailyQuotaLimit = clampInt(
+      patch.dailyQuotaLimit,
+      500,
+      SCHEMA_LIMITS.WEBHOOK_DAILY_QUOTA_MIN,
+      SCHEMA_LIMITS.WEBHOOK_DAILY_QUOTA_MAX
+    );
+  }
+
+  if (Object.keys(updateFields).length === 0) return 0;
+
+  const path = 'webhooks/batchUpdate';
+  const CHUNK = 200;
+  for (let i = 0; i < cleanIds.length; i += CHUNK) {
+    const slice = cleanIds.slice(i, i + CHUNK);
+    const batch = writeBatch(db);
+    slice.forEach((id) => {
+      batch.update(doc(db, 'webhooks', id), updateFields);
+    });
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+  return cleanIds.length;
+}
+
+export async function batchDeleteWebhooks(webhookIds: string[]): Promise<number> {
+  const cleanIds = Array.from(
+    new Set(webhookIds.map((id) => id.replace(/[^a-zA-Z0-9_-]/g, '')).filter(Boolean))
+  );
+  if (cleanIds.length === 0) return 0;
+
+  const path = 'webhooks/batchDelete';
+  const CHUNK = 200;
+  for (let i = 0; i < cleanIds.length; i += CHUNK) {
+    const slice = cleanIds.slice(i, i + CHUNK);
+    const batch = writeBatch(db);
+    slice.forEach((id) => {
+      batch.delete(doc(db, 'webhooks', id));
+    });
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }
+  return cleanIds.length;
 }
 
 export async function listTeamInvites(): Promise<TeamInviteDoc[]> {
@@ -1347,5 +1755,287 @@ export async function updateUserRole(targetUid: string, role: string): Promise<v
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+function makeRouterKeyDocId(targetId: string, ownerScope: string): string {
+  const cleanTarget = targetId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  const cleanScope = ownerScope.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+  return `rkey_${cleanScope}_${cleanTarget}`.slice(0, SCHEMA_LIMITS.ID_MAX);
+}
+
+export async function listRouterKeys(
+  uid: string,
+  isSharedAdmin: boolean = false
+): Promise<RouterKeyDoc[]> {
+  const path = 'routerKeys';
+  try {
+    const q = isSharedAdmin
+      ? query(collection(db, 'routerKeys'), limit(100))
+      : query(collection(db, 'routerKeys'), where('ownerId', '==', uid), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as RouterKeyDoc);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export interface SaveRouterKeyInput {
+  targetId: string;
+  targetName: string;
+  provider: string;
+  endpointUrl: string;
+  activeMask: string;
+  activeFingerprint: string;
+  activeHash: string;
+  activeCreatedAt: string;
+  graceActive: boolean;
+  graceMask?: string | null;
+  graceFingerprint?: string | null;
+  graceHash?: string | null;
+  graceExpiresAt?: string | null;
+  rotatedAt?: string | null;
+  rotatedBy?: string | null;
+  rotationCount: number;
+  history?: Array<{
+    timestamp?: string;
+    at?: string;
+    action: string;
+    fingerprint: string;
+    actor: string;
+  }>;
+}
+
+export async function saveRouterKeyDoc(
+  uid: string,
+  input: SaveRouterKeyInput,
+  isSharedAdmin: boolean = false
+): Promise<RouterKeyDoc> {
+  const scopePrefix = isSharedAdmin ? 'shared_admin' : uid;
+  const keyId = makeRouterKeyDocId(input.targetId, scopePrefix);
+  const path = `routerKeys/${keyId}`;
+
+  const cleanHistory = (input.history || []).slice(0, 20).map((h) => ({
+    action: (h.action === 'rotated' || h.action === 'verified' ? h.action : 'provisioned') as
+      | 'provisioned'
+      | 'rotated'
+      | 'verified',
+    fingerprint: clampStr(h.fingerprint, 64),
+    mask: clampStr(input.activeMask, 80),
+    at: clampStr(h.timestamp || h.at || new Date().toISOString(), 64),
+    actor: clampStr(h.actor || 'Admin', 120),
+  }));
+
+  try {
+    const ref = doc(db, 'routerKeys', keyId);
+    const snap = await getDoc(ref);
+    const baseFields: Record<string, unknown> = {
+      targetName: clampStr(input.targetName, 160) || input.targetId,
+      provider: clampStr(input.provider, 80) || 'Baul Router',
+      endpointUrl: clampStr(input.endpointUrl, 500),
+      activeMask: clampStr(input.activeMask, 80),
+      activeFingerprint: clampStr(input.activeFingerprint, 64),
+      activeHash: clampStr(input.activeHash, 128),
+      activeCreatedAt: clampStr(input.activeCreatedAt || new Date().toISOString(), 64),
+      graceActive: Boolean(input.graceActive),
+      rotatedAt: clampStr(input.rotatedAt || input.activeCreatedAt || new Date().toISOString(), 64),
+      rotatedBy: clampStr(input.rotatedBy || 'Admin', 200),
+      rotationCount: Math.max(0, Math.round(Number(input.rotationCount || 0))),
+      history: cleanHistory,
+      updatedAt: serverTimestamp(),
+    };
+
+    if (input.graceActive && input.graceHash) {
+      baseFields.graceMask = clampStr(input.graceMask || '', 80);
+      baseFields.graceFingerprint = clampStr(input.graceFingerprint || '', 64);
+      baseFields.graceHash = clampStr(input.graceHash, 128);
+      baseFields.graceExpiresAt = clampStr(input.graceExpiresAt || '', 64);
+    }
+
+    if (snap.exists()) {
+      if (!input.graceActive) {
+        baseFields.graceMask = deleteField();
+        baseFields.graceFingerprint = deleteField();
+        baseFields.graceHash = deleteField();
+        baseFields.graceExpiresAt = deleteField();
+      }
+      await updateDoc(ref, baseFields);
+      return { ...(snap.data() as RouterKeyDoc), ...(baseFields as Partial<RouterKeyDoc>), id: keyId };
+    }
+
+    const createDoc: RouterKeyDoc = {
+      id: keyId,
+      ownerId: uid,
+      targetId: clampStr(input.targetId, 128),
+      targetName: String(baseFields.targetName),
+      provider: String(baseFields.provider),
+      endpointUrl: String(baseFields.endpointUrl),
+      activeMask: String(baseFields.activeMask),
+      activeFingerprint: String(baseFields.activeFingerprint),
+      activeHash: String(baseFields.activeHash),
+      activeCreatedAt: String(baseFields.activeCreatedAt),
+      graceActive: Boolean(baseFields.graceActive),
+      ...(input.graceActive && input.graceHash
+        ? {
+            graceMask: String(baseFields.graceMask),
+            graceFingerprint: String(baseFields.graceFingerprint),
+            graceHash: String(baseFields.graceHash),
+            graceExpiresAt: String(baseFields.graceExpiresAt),
+          }
+        : {}),
+      rotatedAt: String(baseFields.rotatedAt),
+      rotatedBy: String(baseFields.rotatedBy),
+      rotationCount: Number(baseFields.rotationCount),
+      history: cleanHistory,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(ref, createDoc);
+    return createDoc;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+function makeAuthorizedDomainDocId(domain: string): string {
+  const normalized = domain.trim().toLowerCase();
+  const slug = normalized.replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 80);
+  return `dom_${slug}`.slice(0, SCHEMA_LIMITS.ID_MAX) || makeSafeId('dom');
+}
+
+export async function listAuthorizedDomains(
+  uid: string,
+  isSharedAdmin: boolean = false
+): Promise<AuthorizedDomainDoc[]> {
+  const path = 'authorizedDomains';
+  try {
+    const q = isSharedAdmin
+      ? query(collection(db, 'authorizedDomains'), limit(120))
+      : query(collection(db, 'authorizedDomains'), where('ownerId', '==', uid), limit(120));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as AuthorizedDomainDoc);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveAuthorizedDomain(
+  uid: string,
+  input: {
+    domain: string;
+    origin: string;
+    label: string;
+    category: AuthorizedDomainCategory;
+    status: AuthorizedDomainStatus;
+    addedBy: string;
+  }
+): Promise<AuthorizedDomainDoc> {
+  const domainClean = clampStr(input.domain.toLowerCase(), 200);
+  const domainId = makeAuthorizedDomainDocId(domainClean);
+  const path = `authorizedDomains/${domainId}`;
+
+  try {
+    const ref = doc(db, 'authorizedDomains', domainId);
+    const snap = await getDoc(ref);
+    const originClean = clampStr(input.origin, 260);
+    const labelClean = clampStr(input.label || domainClean, 120);
+    const addedByClean = clampStr(input.addedBy || PRIMARY_ADMIN_EMAIL, 200);
+
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        domain: domainClean,
+        origin: originClean,
+        label: labelClean,
+        category: input.category,
+        status: input.status,
+        addedBy: addedByClean,
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        ...(snap.data() as AuthorizedDomainDoc),
+        domain: domainClean,
+        origin: originClean,
+        label: labelClean,
+        category: input.category,
+        status: input.status,
+        addedBy: addedByClean,
+      };
+    }
+
+    const payload: AuthorizedDomainDoc = {
+      id: domainId,
+      ownerId: uid,
+      domain: domainClean,
+      origin: originClean,
+      label: labelClean,
+      category: input.category,
+      status: input.status,
+      addedBy: addedByClean,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(ref, payload);
+    return payload;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function batchSaveAuthorizedDomains(
+  uid: string,
+  items: Array<{
+    domain: string;
+    origin: string;
+    label: string;
+    category: AuthorizedDomainCategory;
+    status: AuthorizedDomainStatus;
+    addedBy: string;
+  }>,
+  existingDomains: AuthorizedDomainDoc[] = []
+): Promise<number> {
+  const existingSet = new Set(existingDomains.map((d) => d.domain.toLowerCase()));
+  const toCreate = items.filter((item) => !existingSet.has(item.domain.toLowerCase()));
+  if (toCreate.length === 0) return 0;
+
+  const path = 'authorizedDomains/batchWrite';
+  const CHUNK = 150;
+  try {
+    for (let i = 0; i < toCreate.length; i += CHUNK) {
+      const slice = toCreate.slice(i, i + CHUNK);
+      const batch = writeBatch(db);
+      slice.forEach((item) => {
+        const domainClean = clampStr(item.domain.toLowerCase(), 200);
+        const domainId = makeAuthorizedDomainDocId(domainClean);
+        const payload: AuthorizedDomainDoc = {
+          id: domainId,
+          ownerId: uid,
+          domain: domainClean,
+          origin: clampStr(item.origin, 260),
+          label: clampStr(item.label || domainClean, 120),
+          category: item.category,
+          status: item.status,
+          addedBy: clampStr(item.addedBy || PRIMARY_ADMIN_EMAIL, 200),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        batch.set(doc(db, 'authorizedDomains', domainId), payload, { merge: false });
+      });
+      await batch.commit();
+    }
+    return toCreate.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteAuthorizedDomain(domainOrId: string): Promise<void> {
+  const cleanId = domainOrId.startsWith('dom_')
+    ? domainOrId.replace(/[^a-zA-Z0-9_-]/g, '')
+    : makeAuthorizedDomainDocId(domainOrId);
+  const path = `authorizedDomains/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'authorizedDomains', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

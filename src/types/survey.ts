@@ -10,7 +10,7 @@ export type ProviderType =
   | 'Dynata'
   | 'Custom';
 
-export type DataSourceStatus = 'active' | 'paused';
+export type DataSourceStatus = 'active' | 'paused' | 'maintenance';
 
 export type CompletionOutcome = 'complete' | 'terminate' | 'quotafull';
 
@@ -229,3 +229,52 @@ export interface WebhookConfig {
   dailyQuotaLimit?: number;
   createdAt?: unknown;
 }
+
+export interface RouterKeyHistoryEntry {
+  action: 'provisioned' | 'rotated' | 'verified';
+  fingerprint: string;
+  mask: string;
+  at: string;
+  actor: string;
+}
+
+export interface RouterKeyDoc {
+  id: string;
+  ownerId: string;
+  targetId: string;
+  targetName: string;
+  provider: string;
+  endpointUrl: string;
+  activeMask: string;
+  activeFingerprint: string;
+  activeHash: string;
+  activeCreatedAt: string;
+  graceActive: boolean;
+  graceMask?: string;
+  graceFingerprint?: string;
+  graceHash?: string;
+  graceExpiresAt?: string;
+  rotatedAt: string;
+  rotatedBy: string;
+  rotationCount: number;
+  history?: RouterKeyHistoryEntry[];
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type AuthorizedDomainCategory = 'app_runtime' | 'router_partner' | 'oauth_origin' | 'custom';
+export type AuthorizedDomainStatus = 'authorized' | 'revoked';
+
+export interface AuthorizedDomainDoc {
+  id: string;
+  ownerId: string;
+  domain: string;
+  origin: string;
+  label: string;
+  category: AuthorizedDomainCategory;
+  status: AuthorizedDomainStatus;
+  addedBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+

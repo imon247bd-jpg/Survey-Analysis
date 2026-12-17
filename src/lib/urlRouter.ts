@@ -714,17 +714,23 @@ export interface ExtractedCallbackContext {
 }
 
 const RID_CANDIDATE_PRIORITY: { key: string; label: string }[] = [
-  { key: 'pid', label: 'PID (Participant ID)' },
   { key: 'rid', label: 'RID (Respondent ID)' },
   { key: 'resid', label: 'resid (DKR / Decipher ID)' },
   { key: 'psid', label: 'psid (Panelist Session ID)' },
-  { key: 'participant', label: 'participant (Lumen ID)' },
   { key: 'transaction_id', label: 'transaction_id (Spectrum)' },
+  { key: 'trans_id', label: 'trans_id (Prodege)' },
+  { key: 'user_id', label: 'user_id (User / Panelist ID)' },
+  { key: 'request_uuid', label: 'request_uuid (Pollfish)' },
+  { key: 'participant', label: 'participant (Lumen ID)' },
+  { key: 'panelist', label: 'panelist (Mindshare ID)' },
+  { key: 'resp_id', label: 'resp_id (EMI-RS ID)' },
+  { key: 'sub_id', label: 'sub_id (Opinion Network ID)' },
   { key: 'risn', label: 'RISN (Spectrum2)' },
   { key: 'rvsid', label: 'RVSID (Spectrum2)' },
-  { key: 'sid', label: 'sid (Survey Session ID)' },
   { key: 'uid', label: 'uid (User ID)' },
   { key: 'id', label: 'id (Respondent ID)' },
+  { key: 'pid', label: 'PID (Project / Participant ID)' },
+  { key: 'sid', label: 'sid (Survey Session ID)' },
 ];
 
 export function extractCallbackContext(rawUrl: string): ExtractedCallbackContext | null {

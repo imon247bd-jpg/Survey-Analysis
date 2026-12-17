@@ -20,6 +20,11 @@ export interface FaulSubModuleSpec {
   id: string;
   name: string;
   group: 'core' | 'generators';
+  status?: 'operational' | 'maintenance';
+  isCustom?: boolean;
+  sourceDocId?: string;
+  regexPattern?: string;
+  regexHint?: string;
   searchPlaceholder: string;
   primaryTokenLabel: string;
   primaryFieldKey: string;
@@ -98,49 +103,84 @@ function buildGenericExits(
   quotafull: string;
   security: string;
 } {
+  const getValCI = (k: string): string | undefined =>
+    values[k] ?? values[k.toLowerCase()] ?? values[k.toUpperCase()];
+
   const tokenVal = firstNonEmpty(
-    values[primaryKey],
+    getValCI(primaryKey),
     values.fingerprint,
     values.psid,
     values.rid,
     values.id,
     values.transaction_id,
+    values.trans_id,
     values.risn,
     values.resid,
     values.ext_user_id,
+    values.user_id,
+    values.request_uuid,
     values.uid,
+    values.ticket,
+    values.sub_id,
+    values.session_token,
+    values.resp_id,
+    values.panelist,
     `{${primaryKey}}`
   );
-  const pidVal = firstNonEmpty(values.pid, values.project_id, values.survey_id, values.gid);
+  const pidVal = firstNonEmpty(
+    values.pid,
+    values.project_id,
+    values.survey_id,
+    values.gid,
+    getValCI('Q_DL')
+  );
   const rvsidVal = firstNonEmpty(values.rvsid);
   const ssidVal = firstNonEmpty(values.ssid);
   const snameVal = firstNonEmpty(values.sname);
   const subidVal = firstNonEmpty(values.subid, values.sid, values.mid);
   const tokenParam = firstNonEmpty(values.token);
+  const hashVal = firstNonEmpty(
+    values.hash,
+    values.val,
+    getValCI('k2'),
+    values.sig,
+    values.signature,
+    values.secure_hash
+  );
 
   const replaceMacros = (template: string) => {
     let out = template
-      .replace(/\{psid\}/gi, encodeURIComponent(tokenVal))
+      .replace(/\{psid\}|%%PSID%%|\$\{e:\/\/Field\/psid\}/gi, encodeURIComponent(tokenVal))
       .replace(/\{id\}/gi, encodeURIComponent(tokenVal))
       .replace(/\{rid\}/gi, encodeURIComponent(tokenVal))
       .replace(/\{transaction_id\}/gi, encodeURIComponent(tokenVal))
-      .replace(/\{risn\}/gi, encodeURIComponent(values.risn || tokenVal))
+      .replace(/\{trans_id\}/gi, encodeURIComponent(values.trans_id || tokenVal))
+      .replace(/\{risn\}/gi, encodeURIComponent(getValCI('risn') || tokenVal))
       .replace(/\{resid\}/gi, encodeURIComponent(values.resid || tokenVal))
-      .replace(/\{ext_user_id\}/gi, encodeURIComponent(tokenVal))
-      .replace(/\{uid\}/gi, encodeURIComponent(tokenVal))
-      .replace(/\{fingerprint\}/gi, encodeURIComponent(tokenVal))
+      .replace(/\{ext_user_id\}/gi, encodeURIComponent(values.ext_user_id || tokenVal))
+      .replace(/\{user_id\}|\[%USER_ID%\]/gi, encodeURIComponent(values.user_id || tokenVal))
+      .replace(/\{request_uuid\}|\[\[request_uuid\]\]/gi, encodeURIComponent(values.request_uuid || tokenVal))
+      .replace(/\{ticket\}/gi, encodeURIComponent(values.ticket || tokenVal))
+      .replace(/\{sub_id\}/gi, encodeURIComponent(values.sub_id || tokenVal))
+      .replace(/\{session_token\}/gi, encodeURIComponent(values.session_token || tokenVal))
+      .replace(/\{resp_id\}/gi, encodeURIComponent(values.resp_id || tokenVal))
+      .replace(/\{panelist\}/gi, encodeURIComponent(values.panelist || tokenVal))
+      .replace(/\{uid\}/gi, encodeURIComponent(values.uid || tokenVal))
+      .replace(/\{fingerprint\}/gi, encodeURIComponent(values.fingerprint || tokenVal))
       .replace(/\{pid\}/gi, encodeURIComponent(pidVal || 'STUDY-001'))
       .replace(/\{project_id\}/gi, encodeURIComponent(pidVal || 'DYN-77102'))
       .replace(/\{gid\}/gi, encodeURIComponent(values.gid || pidVal || 'TOL-881'))
       .replace(/\{tid\}/gi, encodeURIComponent(values.tid || 'TID-104'))
+      .replace(/\{mid\}|\[#MID#\]/gi, encodeURIComponent(values.mid || 'US'))
+      .replace(/\{sid\}|%%SID%%/gi, encodeURIComponent(values.sid || subidVal || 'SID-100'))
       .replace(/\{sname\}/gi, encodeURIComponent(snameVal || 'SNAME_01'))
       .replace(/\{token\}/gi, encodeURIComponent(tokenParam || '{NOTCH_TOKEN}'))
-      .replace(/\{hash\}/gi, encodeURIComponent(values.hash || 'hmac_demo_sig'))
-      .replace(/\{k2\}/gi, encodeURIComponent(values.k2 || 'k2_sig'))
-      .replace(/\{sig\}/gi, encodeURIComponent(values.sig || 'sig_v2_hex'))
-      .replace(/\{signature\}/gi, encodeURIComponent(values.signature || 'sig_hmac'))
-      .replace(/\{val\}/gi, encodeURIComponent(values.val || 'val_token'))
-      .replace(/\{secure_hash\}/gi, encodeURIComponent(values.secure_hash || 'cpx_hash'));
+      .replace(/\{hash\}/gi, encodeURIComponent(hashVal || 'hmac_demo_sig'))
+      .replace(/\{k2\}/gi, encodeURIComponent(getValCI('k2') || hashVal || 'k2_sig'))
+      .replace(/\{sig\}/gi, encodeURIComponent(values.sig || hashVal || 'sig_v2_hex'))
+      .replace(/\{signature\}/gi, encodeURIComponent(values.signature || hashVal || 'sig_hmac'))
+      .replace(/\{val\}/gi, encodeURIComponent(values.val || hashVal || 'val_token'))
+      .replace(/\{secure_hash\}/gi, encodeURIComponent(values.secure_hash || hashVal || 'cpx_hash'));
 
     if (rvsidVal && !out.includes('rvsid=')) {
       out += `${out.includes('?') ? '&' : '?'}rvsid=${encodeURIComponent(rvsidVal)}`;
@@ -242,9 +282,9 @@ const CINT_SUBMODULES: FaulSubModuleSpec[] = [
     howToExtract: ['SurveyID extracts from ?pid=, ?survey_id=, or ?project= automatically.'],
     fields: [
       { key: 'pid', label: 'Survey ID (pid)', placeholder: 'CNT-8421', required: true },
-      { key: 'psid', label: 'Respondent ID (id / psid)', placeholder: 'dbX7aX7a-8946-4237-b2a7-147941b6309b', required: true },
+      { key: 'psid', label: 'Respondent ID (id / psid)', placeholder: 'dbX7aX7a-8946-4237-b2a7-147941b6309b', required: false },
     ],
-    buildExitUrls: (vals, router, extra) => buildGenericExits(vals, router, 'psid', extra),
+    buildExitUrls: (vals, router, extra) => buildGenericExits(vals, router, 'pid', extra),
   },
   {
     id: 'cint_all_survey',
@@ -448,22 +488,69 @@ const CINT_SUBMODULES: FaulSubModuleSpec[] = [
     ],
     buildExitUrls: (vals, router, extra) => buildGenericExits(vals, router, 'fingerprint', extra),
   },
+  {
+    id: 'cint_cint3_passthrough',
+    name: 'CINT /cint3/ Bridge',
+    group: 'generators',
+    status: 'operational',
+    searchPlaceholder: 'Paste CINT /cint3/ study URL or PSID/UUID...',
+    primaryTokenLabel: 'PSID / ID',
+    primaryFieldKey: 'psid',
+    exampleTokenValue: 'dbX7aX7a-8946-4237-b2a7-147941b6309b',
+    exampleUrl: 'https://www.baul.app/sis2/cint3/modulo.php?pid=CNT-8421&id=dbX7aX7a-8946-4237-b2a7-147941b6309b',
+    tipSummary: 'Auxiliary Cint v3 bridge preserving pid, id, and custom mid query overrides.',
+    cryptoAlgorithm: 'md5',
+    signatureFieldKey: 'hash',
+    whatToCheck: [
+      { label: 'PSID / ID', code: 'id / psid', detail: 'Detects UUID or panelist token from /cint3/ entry links.' },
+      { label: 'Project ID', code: 'pid', detail: 'Retains Cint project code across redirects.' },
+    ],
+    quickFlow: [
+      'Select CINT /cint3/ Bridge in the module switcher.',
+      'Paste the /cint3/ browser link to extract tokens.',
+      'Copy or dispatch the Complete / Terminate callback.',
+    ],
+    howToExtract: ['Reads id=, psid=, pid=, or any 8-4-4-4-12 UUID automatically.'],
+    fields: [
+      { key: 'psid', label: 'Panelist ID (id / psid)', placeholder: 'dbX7aX7a-8946-4237-b2a7-147941b6309b', required: true },
+      { key: 'pid', label: 'Project ID (pid)', placeholder: 'CNT-8421', required: false },
+    ],
+    buildExitUrls: (vals, router, extra) => buildGenericExits(vals, router, 'psid', extra),
+  },
 ];
 
+interface ExtraGeneratorDef {
+  name: string;
+  primaryKey?: string;
+  status?: 'operational' | 'maintenance';
+  regexPattern?: string;
+  regexHint?: string;
+  cryptoAlgorithm?: FaulCryptoAlgorithm;
+  signatureFieldKey?: string;
+  tip?: string;
+  templates?: { complete: string; terminate: string; quotafull: string; security: string };
+}
+
+const SSI_DKR_MAINTENANCE_KEYS = new Set([7, 14, 21, 29]);
+
+const SSI_DKR_K_GENERATORS: ExtraGeneratorDef[] = Array.from({ length: 37 }, (_, idx) => {
+  const num = idx + 1;
+  const isMaint = SSI_DKR_MAINTENANCE_KEYS.has(num);
+  return {
+    name: isMaint ? `K${num} Disqualify` : `K${num} Route`,
+    primaryKey: 'psid',
+    status: isMaint ? 'maintenance' : 'operational',
+    tip: isMaint
+      ? `SSI-DKR K${num} disqualify route currently flagged for upstream maintenance verification.`
+      : `SSI-DKR K${num} programmatic routing preset with rst=1/2/3 callback mapping.`,
+  };
+});
+
 // Tailored generator presets per router so every router has authentic sub-modules in "SELECT A MODULE"
-const ROUTER_EXTRA_GENERATORS: Record<
-  string,
-  {
-    name: string;
-    primaryKey?: string;
-    cryptoAlgorithm?: FaulCryptoAlgorithm;
-    signatureFieldKey?: string;
-    tip?: string;
-    templates?: { complete: string; terminate: string; quotafull: string; security: string };
-  }[]
-> = {
+const ROUTER_EXTRA_GENERATORS: Record<string, ExtraGeneratorDef[]> = {
   baul_cint_v2: [
     { name: 'CINT V2 Engage', cryptoAlgorithm: 'hmac-sha256', signatureFieldKey: 'sig' },
+    { name: 'CINT V2 /cint3/ Passthrough', cryptoAlgorithm: 'hmac-sha256', signatureFieldKey: 'sig' },
     { name: 'Lucid V2 Exchange', cryptoAlgorithm: 'hmac-sha256', signatureFieldKey: 'sig' },
   ],
   baul_enrutadores_adicionales: [
@@ -474,13 +561,32 @@ const ROUTER_EXTRA_GENERATORS: Record<
     { name: 'Decipher / FocusVision DKR', primaryKey: 'psid' },
     { name: 'Qualtrics DKR Bridge', primaryKey: 'psid' },
     { name: 'DKR Direct RST', primaryKey: 'psid' },
+    ...SSI_DKR_K_GENERATORS,
   ],
   baul_ssi_dkr2: [
     { name: 'DKR2 EMEA / APAC', primaryKey: 'psid' },
+    {
+      name: 'DKR2 ** Delimiter Extract',
+      primaryKey: 'psid',
+      regexHint: 'Splits value immediately after ** delimiter',
+    },
+    {
+      name: 'DKR2 _s/_k Hash Token',
+      primaryKey: 'psid',
+      cryptoAlgorithm: 'sha256',
+      signatureFieldKey: 'hash',
+      regexPattern: '[?&]_(?:s|k)=([0-9a-f]{32,128})',
+      regexHint: 'Extracts 64-hex &_s= or &_k= token',
+    },
     { name: 'Decipher / FocusVision DKR2', primaryKey: 'psid' },
   ],
   baul_toluna: [
     { name: 'Toluna QuickSurveys', primaryKey: 'psid' },
+    {
+      name: 'Toluna GID / nrgid / PanelProj',
+      primaryKey: 'psid',
+      regexHint: 'Reads gid=, nrgid=, and panelproj= query markers',
+    },
     { name: 'Toluna Sname Callback', primaryKey: 'psid' },
   ],
   baul_samplicio: [
@@ -496,17 +602,39 @@ const ROUTER_EXTRA_GENERATORS: Record<
     },
     { name: 'CMIX / Lucid S2S', primaryKey: 'rid' },
     { name: 'Lumen Callback', primaryKey: 'rid' },
+    { name: 'Samplicio RIS=10/20/40', primaryKey: 'rid' },
   ],
   baul_spectrum: [
+    {
+      name: 'CAL JDPOWER ONLINE',
+      primaryKey: 'transaction_id',
+      status: 'maintenance',
+      cryptoAlgorithm: 'hmac-sha256',
+      signatureFieldKey: 'k2',
+    },
+    { name: 'Torfacts', primaryKey: 'transaction_id', cryptoAlgorithm: 'hmac-sha256', signatureFieldKey: 'k2' },
+    { name: 'CobaltSky', primaryKey: 'transaction_id', cryptoAlgorithm: 'hmac-sha256', signatureFieldKey: 'k2' },
+    { name: 'Alchemer', primaryKey: 'transaction_id', cryptoAlgorithm: 'hmac-sha256', signatureFieldKey: 'k2' },
     { name: 'PureSpectrum ST=21', primaryKey: 'transaction_id', cryptoAlgorithm: 'hmac-sha256', signatureFieldKey: 'k2' },
     { name: 'Spectrum HMAC Signed', primaryKey: 'transaction_id', cryptoAlgorithm: 'hmac-sha256', signatureFieldKey: 'k2' },
   ],
   baul_spectrum_2: [
+    {
+      name: 'CAL JDPOWER ONLINE',
+      primaryKey: 'risn',
+      status: 'maintenance',
+      cryptoAlgorithm: 'hmac-sha256',
+      signatureFieldKey: 'k2',
+    },
+    { name: 'Torfacts', primaryKey: 'risn', cryptoAlgorithm: 'hmac-sha256', signatureFieldKey: 'k2' },
+    { name: 'CobaltSky', primaryKey: 'risn', cryptoAlgorithm: 'hmac-sha256', signatureFieldKey: 'k2' },
+    { name: 'Alchemer', primaryKey: 'risn', cryptoAlgorithm: 'hmac-sha256', signatureFieldKey: 'k2' },
     { name: 'Spectrum2 RISN + RVSID + K2', primaryKey: 'risn', cryptoAlgorithm: 'hmac-sha256', signatureFieldKey: 'k2' },
     { name: 'Spectrum2 Fingerprint', primaryKey: 'fingerprint', cryptoAlgorithm: 'hmac-sha256', signatureFieldKey: 'k2' },
   ],
   baul_research_today: [{ name: 'ResearchToday Direct Callback', primaryKey: 'psid' }],
   baul_prodege: [
+    { name: 'INTELLSURVEY PUB', primaryKey: 'psid', status: 'operational', cryptoAlgorithm: 'sha1', signatureFieldKey: 'hash' },
     { name: 'ProdegeMD SHA Hash', primaryKey: 'psid', cryptoAlgorithm: 'sha1', signatureFieldKey: 'hash' },
     { name: 'Swagbucks / InboxDollars', primaryKey: 'psid', cryptoAlgorithm: 'sha256', signatureFieldKey: 'hash' },
   ],
@@ -519,13 +647,26 @@ const ROUTER_EXTRA_GENERATORS: Record<
     { name: 'Internal QA Bypass', primaryKey: 'psid' },
     { name: 'Multi-Router Fallback', primaryKey: 'psid' },
   ],
-  baul_edgeapi: [{ name: 'EdgeAPI JSON / Redirect', primaryKey: 'psid' }],
+  baul_edgeapi: [
+    { name: 'EdgeAPI JSON / Redirect', primaryKey: 'psid' },
+    { name: 'EdgeAPI SV_ Survey Bridge', primaryKey: 'psid', regexPattern: 'SV_[A-Za-z0-9_-]+' },
+  ],
   baul_paradigsample: [{ name: 'Paradigm Sample Callback', primaryKey: 'psid' }],
   baul_samplicity: [
+    { name: 'Paso 1', primaryKey: 'psid', status: 'maintenance' },
+    { name: 'Paso 2', primaryKey: 'psid', status: 'operational' },
     { name: 'Samplicity Exchange', primaryKey: 'psid' },
     { name: 'WiseSample c=1/2/3', primaryKey: 'psid' },
   ],
-  baul_wisesample: [{ name: 'WiseSample Direct Exit', primaryKey: 'psid' }],
+  baul_wisesample: [
+    { name: 'WiseSample Direct Exit', primaryKey: 'psid' },
+    {
+      name: 'WiseSample 4-10-3-8 Extractor',
+      primaryKey: 'id',
+      regexPattern: '\\b\\d{4}-\\d{10}-\\d{3}-\\d{8}\\b',
+      regexHint: 'Matches WiseSample 4-10-3-8 numeric segment format',
+    },
+  ],
   baul_emi_rs: [{ name: 'EMI-RS Selfserve', primaryKey: 'psid' }],
   baul_eliteopinio: [{ name: 'EliteOpinio Direct', primaryKey: 'psid' }],
   baul_dashmr: [{ name: 'DashMR Direct Callback', primaryKey: 'psid' }],
@@ -537,7 +678,14 @@ const ROUTER_EXTRA_GENERATORS: Record<
     { name: 'CPX Secure Hash Signer', primaryKey: 'ext_user_id', cryptoAlgorithm: 'md5', signatureFieldKey: 'secure_hash' },
     { name: 'CPX Offerwall Postback', primaryKey: 'ext_user_id', cryptoAlgorithm: 'md5', signatureFieldKey: 'secure_hash' },
   ],
-  baul_qualtrics: [{ name: 'Qualtrics XM Distribution', primaryKey: 'psid' }],
+  baul_qualtrics: [
+    {
+      name: 'Qualtrics XM Distribution',
+      primaryKey: 'psid',
+      regexPattern: 'SV_[A-Za-z0-9_-]+',
+      regexHint: 'Detects Qualtrics SV_ survey IDs automatically',
+    },
+  ],
   baul_dynata_v2: [{ name: 'Dynata V2 Token Bridge', primaryKey: 'psid' }],
   baul_bitlabs: [{ name: 'BitLabs HMAC Callback', primaryKey: 'uid', cryptoAlgorithm: 'sha1', signatureFieldKey: 'hash' }],
   baul_theoremreach: [{ name: 'TheoremReach S2S', primaryKey: 'uid', cryptoAlgorithm: 'hmac-sha256', signatureFieldKey: 'hash' }],
@@ -612,6 +760,7 @@ export function getModulesForRouter(router: BaulRouterItem): FaulSubModuleSpec[]
       id: `${router.id}_${mode.toLowerCase()}`,
       name: mode,
       group: isGen ? 'generators' : 'core',
+      status: 'operational',
       searchPlaceholder: `Paste ${short} link or ${primaryInput.param.toUpperCase()} (${primaryInput.example})...`,
       primaryTokenLabel: primaryInput.param.toUpperCase(),
       primaryFieldKey: primaryInput.param,
@@ -663,43 +812,68 @@ export function getModulesForRouter(router: BaulRouterItem): FaulSubModuleSpec[]
   const customGenerators = ROUTER_EXTRA_GENERATORS[router.id] || [];
   customGenerators.forEach((gen) => {
     const pk = gen.primaryKey || primaryInput.param;
-    const fields =
-      pk === 'token' || gen.templates?.complete.includes('{token}')
-        ? [
-            ...baseFields,
-            {
-              key: 'token',
-              label: 'Callback Token (Notch / S2S)',
-              placeholder: 'notch_tok_84f19a',
-              required: false,
-            },
-          ]
-        : pk === 'fingerprint'
-        ? [
-            {
-              key: 'fingerprint',
-              label: 'Fingerprint (UUID)',
-              placeholder: 'dbX7aX7a-8946-4237-b2a7-147941b6309b',
-              required: true,
-            },
-            ...baseFields.filter((f) => f.key !== 'fingerprint'),
-          ]
-        : baseFields;
+    const secondaryBaseFields = baseFields
+      .filter((f) => f.key.toLowerCase() !== pk.toLowerCase())
+      .map((f) => ({ ...f, required: false }));
+
+    const primaryFieldObj: FaulModuleFieldSpec =
+      pk === 'fingerprint'
+        ? {
+            key: 'fingerprint',
+            label: 'Fingerprint (UUID)',
+            placeholder: 'dbX7aX7a-8946-4237-b2a7-147941b6309b',
+            required: true,
+          }
+        : {
+            key: pk,
+            label: `${pk.toUpperCase()} Token`,
+            placeholder: primaryInput.example,
+            required: true,
+          };
+
+    const fields: FaulModuleFieldSpec[] = [primaryFieldObj, ...secondaryBaseFields];
+
+    if (
+      (pk === 'token' || gen.templates?.complete.includes('{token}')) &&
+      !fields.some((f) => f.key.toLowerCase() === 'token')
+    ) {
+      fields.push({
+        key: 'token',
+        label: 'Callback Token (Notch / S2S)',
+        placeholder: 'notch_tok_84f19a',
+        required: false,
+      });
+    }
+
+    if (
+      gen.signatureFieldKey &&
+      !fields.some((f) => f.key.toLowerCase() === gen.signatureFieldKey!.toLowerCase())
+    ) {
+      fields.push({
+        key: gen.signatureFieldKey,
+        label: `${gen.signatureFieldKey.toUpperCase()} (Security Signature)`,
+        placeholder: 'hmac_or_hash_token',
+        required: false,
+      });
+    }
 
     specs.push({
       id: `${router.id}_${gen.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
       name: gen.name,
       group: 'generators',
+      status: gen.status || 'operational',
+      regexPattern: gen.regexPattern,
+      regexHint: gen.regexHint,
       searchPlaceholder: `Paste ${gen.name} URL or ${pk.toUpperCase()}...`,
       primaryTokenLabel: pk.toUpperCase(),
       primaryFieldKey: pk,
       exampleTokenValue: pk === 'fingerprint' ? 'dbX7aX7a-8946-4237-b2a7-147941b6309b' : primaryInput.example,
       exampleUrl,
-      tipSummary: `${gen.name} (${short}) — automated token extraction and exit link generator.`,
+      tipSummary: gen.tip || `${gen.name} (${short}) — automated token extraction and exit link generator.`,
       cryptoAlgorithm: gen.cryptoAlgorithm || defaultCrypto,
       signatureFieldKey: gen.signatureFieldKey || hashInput?.param,
       whatToCheck: [
-        { label: pk.toUpperCase(), code: primaryInput.example, detail: primaryInput.description },
+        { label: pk.toUpperCase(), code: primaryInput.example, detail: gen.regexHint || primaryInput.description },
         ...router.outputs.slice(0, 2).map((o) => ({
           label: o.outcome,
           code: o.codeName || o.outcome.toUpperCase(),
@@ -707,12 +881,14 @@ export function getModulesForRouter(router: BaulRouterItem): FaulSubModuleSpec[]
         })),
       ],
       quickFlow: [
-        `Choose ${gen.name} in the module dropdown.`,
+        `Choose ${gen.name} in the module dropdown or chip switcher.`,
         `Paste the full study URL or ${pk} value into Search Jumper.`,
         `Copy the generated exit link or verify payload with Test Dispatch.`,
       ],
       howToExtract: [
-        `Reads ?${pk}= or 8-4-4-4-12 UUID strings directly from pasted URLs.`,
+        gen.regexHint
+          ? `${gen.regexHint} (also reads ?${pk}= and UUID patterns).`
+          : `Reads ?${pk}= or 8-4-4-4-12 UUID strings directly from pasted URLs.`,
         ...router.tips.slice(0, 2),
       ],
       fields,
@@ -725,6 +901,7 @@ export function getModulesForRouter(router: BaulRouterItem): FaulSubModuleSpec[]
       id: `${router.id}_generator`,
       name: `${short} Generator`,
       group: 'generators',
+      status: 'operational',
       searchPlaceholder: `Paste ${short} URL or ${primaryInput.param.toUpperCase()}...`,
       primaryTokenLabel: primaryInput.param.toUpperCase(),
       primaryFieldKey: primaryInput.param,
@@ -750,6 +927,11 @@ export function getModulesForRouter(router: BaulRouterItem): FaulSubModuleSpec[]
   return specs;
 }
 
+const WISE_4_10_3_8_REGEX = /\b\d{4}-\d{10}-\d{3}-\d{8}\b/;
+const ISA_TOKEN_REGEX = /\bISA-[A-Za-z0-9_-]{3,}\b/i;
+const SV_SURVEY_REGEX = /\bSV_[A-Za-z0-9_-]{4,}\b/;
+const DKR2_HEX_PARAM_REGEX = /[?&]_(s|k)=([0-9a-f]{32,128})/i;
+
 export function smartExtractTokensFromInput(
   rawInput: string,
   manualValues: Record<string, string>,
@@ -761,6 +943,71 @@ export function smartExtractTokensFromInput(
   let detectedUuid: string | null = null;
 
   if (trimmed) {
+    // 1. Custom module regex pattern if defined
+    if (moduleSpec.regexPattern && moduleSpec.regexPattern.trim()) {
+      try {
+        const customRx = new RegExp(moduleSpec.regexPattern.trim(), 'i');
+        const customMatch = trimmed.match(customRx);
+        if (customMatch) {
+          const captured = customMatch[1] || customMatch[0];
+          if (captured && !extractedParams[moduleSpec.primaryFieldKey]) {
+            extractedParams[moduleSpec.primaryFieldKey] = captured;
+          }
+        }
+      } catch {
+        // Ignore invalid user-supplied regex safely
+      }
+    }
+
+    // 2. WiseSample 4-10-3-8 numeric token format
+    const wiseMatch = trimmed.match(WISE_4_10_3_8_REGEX);
+    if (wiseMatch) {
+      extractedParams.wise_token = wiseMatch[0];
+      if (!extractedParams[moduleSpec.primaryFieldKey]) {
+        extractedParams[moduleSpec.primaryFieldKey] = wiseMatch[0];
+      }
+    }
+
+    // 3. ISA- prefix token format
+    const isaMatch = trimmed.match(ISA_TOKEN_REGEX);
+    if (isaMatch) {
+      extractedParams.isa_token = isaMatch[0];
+      if (!extractedParams.pid) {
+        extractedParams.pid = isaMatch[0];
+      }
+    }
+
+    // 4. Qualtrics SV_ survey token format
+    const svMatch = trimmed.match(SV_SURVEY_REGEX);
+    if (svMatch) {
+      extractedParams.survey_id = svMatch[0];
+      if (!extractedParams.pid) {
+        extractedParams.pid = svMatch[0];
+      }
+    }
+
+    // 5. DKR2 `**` delimiter token extraction
+    if (trimmed.includes('**')) {
+      const afterStar = trimmed.split('**')[1]?.split(/[&\s]/)[0]?.trim();
+      if (afterStar) {
+        extractedParams.dkr2_token = afterStar;
+        if (!extractedParams[moduleSpec.primaryFieldKey]) {
+          extractedParams[moduleSpec.primaryFieldKey] = afterStar;
+        }
+      }
+    }
+
+    // 6. 64-hex `&_s=` / `&_k=` parameter extraction
+    const hexMatch = trimmed.match(DKR2_HEX_PARAM_REGEX);
+    if (hexMatch) {
+      const key = `_${hexMatch[1].toLowerCase()}`;
+      extractedParams[key] = hexMatch[2];
+      if (!extractedParams.hash) {
+        extractedParams.hash = hexMatch[2];
+      }
+    }
+
+    // 7. Standard UUID extraction
     const uuidMatch = trimmed.match(UUID_REGEX);
     if (uuidMatch) {
       detectedUuid = uuidMatch[0];
@@ -780,7 +1027,14 @@ export function smartExtractTokensFromInput(
         detectedUrl = parsed.toString();
         parsed.searchParams.forEach((v, k) => {
           if (v) {
-            extractedParams[k.toLowerCase()] = v;
+            const lk = k.toLowerCase();
+            extractedParams[lk] = v;
+            if ((lk === 'nrgid' || lk === 'panelproj') && !extractedParams.gid) {
+              extractedParams.gid = v;
+            }
+            if ((lk === 'gid' || lk === 'nrgid' || lk === 'panelproj') && !extractedParams.pid) {
+              extractedParams.pid = v;
+            }
             if (!detectedUuid && UUID_REGEX.test(v)) {
               const m = v.match(UUID_REGEX);
               if (m) {
@@ -803,6 +1057,12 @@ export function smartExtractTokensFromInput(
       if (!extractedParams[k]) {
         extractedParams[k] = v;
       }
+      if ((k === 'nrgid' || k === 'panelproj') && !extractedParams.gid) {
+        extractedParams.gid = v;
+      }
+      if ((k === 'gid' || k === 'nrgid' || k === 'panelproj') && !extractedParams.pid) {
+        extractedParams.pid = v;
+      }
     }
 
     if (!detectedUrl && !trimmed.includes('=') && !trimmed.includes(' ')) {
@@ -814,24 +1074,90 @@ export function smartExtractTokensFromInput(
   }
 
   const merged: Record<string, string> = { ...extractedParams };
-  Object.entries(manualValues).forEach(([k, v]) => {
-    if (v && v.trim()) {
+  Object.entries(manualValues || {}).forEach(([k, v]) => {
+    if (typeof v === 'string' && v.trim()) {
       merged[k] = v.trim();
+      merged[k.toLowerCase()] = v.trim();
     }
   });
 
-  if (!merged.fingerprint && (merged.id || merged.psid || merged.rid || merged.risn)) {
-    merged.fingerprint = merged.id || merged.psid || merged.rid || merged.risn;
+  // Case-insensitive sync onto every field key declared in moduleSpec (e.g. RISN, K2, Q_DL)
+  const lowerLookup = new Map<string, string>();
+  Object.entries(merged).forEach(([k, v]) => {
+    if (v && v.trim() && !lowerLookup.has(k.toLowerCase())) {
+      lowerLookup.set(k.toLowerCase(), v.trim());
+    }
+  });
+
+  for (const field of moduleSpec.fields) {
+    if (!merged[field.key]) {
+      const ciHit = lowerLookup.get(field.key.toLowerCase());
+      if (ciHit) {
+        merged[field.key] = ciHit;
+      }
+    }
   }
-  if (!merged.psid && (merged.id || merged.fingerprint || merged.rid)) {
-    merged.psid = merged.id || merged.fingerprint || merged.rid;
-  }
-  if (!merged.rid && (merged.psid || merged.id || merged.fingerprint)) {
-    merged.rid = merged.psid || merged.id || merged.fingerprint;
+  if (!merged[moduleSpec.primaryFieldKey]) {
+    const pkHit = lowerLookup.get(moduleSpec.primaryFieldKey.toLowerCase());
+    if (pkHit) {
+      merged[moduleSpec.primaryFieldKey] = pkHit;
+    }
   }
 
-  const missingRequired = moduleSpec.fields.filter((f) => f.required && !merged[f.key]?.trim());
-  const primaryVal = merged[moduleSpec.primaryFieldKey]?.trim();
+  // Canonical respondent token aliasing
+  const anyRespondentToken =
+    merged.fingerprint ||
+    merged.psid ||
+    merged.rid ||
+    merged.id ||
+    merged.uid ||
+    merged.user_id ||
+    merged.ext_user_id ||
+    merged.request_uuid ||
+    merged.transaction_id ||
+    merged.trans_id ||
+    merged.risn ||
+    merged.RISN ||
+    merged.resid ||
+    merged.ticket ||
+    merged.sub_id ||
+    merged.session_token ||
+    merged.resp_id ||
+    merged.panelist ||
+    merged.wise_token ||
+    merged.dkr2_token ||
+    '';
+
+  if (!merged.fingerprint && anyRespondentToken) {
+    merged.fingerprint = anyRespondentToken;
+  }
+  if (!merged.psid && anyRespondentToken) {
+    merged.psid = anyRespondentToken;
+  }
+  if (!merged.rid && anyRespondentToken) {
+    merged.rid = anyRespondentToken;
+  }
+  if (!merged.id && anyRespondentToken) {
+    merged.id = anyRespondentToken;
+  }
+
+  const NON_RESPONDENT_KEYS = new Set(['pid', 'project_id', 'survey_id', 'q_dl', 'gid']);
+  if (
+    !merged[moduleSpec.primaryFieldKey] &&
+    anyRespondentToken &&
+    !NON_RESPONDENT_KEYS.has(moduleSpec.primaryFieldKey.toLowerCase())
+  ) {
+    merged[moduleSpec.primaryFieldKey] = anyRespondentToken;
+  }
+
+  const missingRequired = moduleSpec.fields.filter(
+    (f) => f.required && !(merged[f.key]?.trim() || lowerLookup.get(f.key.toLowerCase()))
+  );
+  const primaryVal = (
+    merged[moduleSpec.primaryFieldKey] ||
+    lowerLookup.get(moduleSpec.primaryFieldKey.toLowerCase()) ||
+    ''
+  ).trim();
   const ready = missingRequired.length === 0 && Boolean(primaryVal);
 
   const bannerText = ready

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   Bot,
@@ -16,9 +16,15 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { ROLE_DEFINITIONS, type DataSourceDoc, type SurveyDoc, type SurveyQuestion, type SurveyStatus, type UserRole } from '../types/survey';
-import { PRIMARY_ADMIN_EMAIL } from '../lib/firestoreService';
+import { isAdminEmail } from '../lib/firestoreService';
+import {
+  buildWorkspaceConfigBundle,
+  downloadJsonBundle,
+  exportCatalogToCsvTables,
+} from '../lib/configExporter';
 import { buildTrackedSurveyUrl, formatDateShort } from '../lib/urlRouter';
 import { AutoCompleterModal } from './AutoCompleterModal';
+import { BulkActionBar } from './BulkActionBar';
 import { ExternalSurveyModal } from './ExternalSurveyModal';
 import { LiveActivityTicker } from './LiveActivityTicker';
 import { BaulSyncConsoleWidget } from './BaulSyncConsoleWidget';
@@ -47,9 +53,20 @@ interface SurveysListProps {
   }) => Promise<SurveyDoc>;
   onLoadStarterPack: () => void;
   onOpenProviderSurveys?: () => void;
+  onOpenExportConfigs?: () => void;
   onEditSurvey: (survey: SurveyDoc) => void;
   onOpenAnalytics: (surveyId: string) => void;
   onDeleteSurvey: (surveyId: string) => Promise<void>;
+  onBatchUpdateSurveys?: (
+    surveyIds: string[],
+    patch: {
+      status?: SurveyStatus;
+      defaultSourceId?: string;
+      completionMessage?: string;
+      redirectUrl?: string;
+    }
+  ) => Promise<void>;
+  onBatchDeleteSurveys?: (surveyIds: string[]) => Promise<void>;
   onCopyLink: (url: string) => void;
   onRefreshWorkspace: () => void;
 }
@@ -73,9 +90,12 @@ export function SurveysList({
   onSaveExternalSurvey,
   onLoadStarterPack,
   onOpenProviderSurveys,
+  onOpenExportConfigs,
   onEditSurvey,
   onOpenAnalytics,
   onDeleteSurvey,
+  onBatchUpdateSurveys,
+  onBatchDeleteSurveys,
   onCopyLink,
   onRefreshWorkspace,
 }: SurveysListProps) {
@@ -83,6 +103,17 @@ export function SurveysList({
   const [statusFilter, setStatusFilter] = useState<'all' | SurveyStatus>('all');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  // Multi-select bulk actions state
+  const [selectedSurveyIds, setSelectedSurveyIds] = useState<Set<string>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkSourceId, setBulkSourceId] = useState('');
+  const [bulkDeleteConfirm, setBulkDeleteConfirm] = useState(false);
+  const [bulkEditOpen, setBulkEditOpen] = useState(false);
+  const [bulkEditStatus, setBulkEditStatus] = useState<'skip' | SurveyStatus>('skip');
+  const [bulkEditSourceId, setBulkEditSourceId] = useState<'__skip__' | string>('__skip__');
+  const [bulkEditCompletionMessage, setBulkEditCompletionMessage] = useState('');
+  const [bulkEditRedirectUrl, setBulkEditRedirectUrl] = useState('');
 
   // Embed Modal State
   const [embedModalSurvey, setEmbedModalSurvey] = useState<SurveyDoc | null>(null);
@@ -94,6 +125,14 @@ export function SurveysList({
 
   // External URL Survey Modal State
   const [showExternalModal, setShowExternalModal] = useState(false);
+
+  useEffect(() => {
+    const valid = new Set(surveys.map((s) => s.id));
+    setSelectedSurveyIds((prev) => {
+      const next = new Set(Array.from(prev).filter((id) => valid.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [surveys]);
 
   const sourceMap = useMemo(() => {
     const map = new Map<string, DataSourceDoc>();
@@ -147,7 +186,7 @@ export function SurveysList({
     : '';
 
   const isAdmin =
-    isAdminProp ?? ((user?.email || '').toLowerCase() === PRIMARY_ADMIN_EMAIL || userRole === 'admin');
+    isAdminProp ?? (isAdminEmail(user?.email) || userRole === 'admin');
   const canManageSurveys = ROLE_DEFINITIONS[userRole]?.canManageSurveys ?? true;
 
   return (
@@ -162,39 +201,51 @@ export function SurveysList({
           </p>
         </div>
 
-        {canManageSurveys && (
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            {onSaveExternalSurvey && (
-              <button
-                type="button"
-                onClick={() => setShowExternalModal(true)}
-                className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Link2 className="w-4 h-4 text-indigo-600" />
-                <span>Add External Survey (URL)</span>
-              </button>
-            )}
-            {onOpenProviderSurveys && (
-              <button
-                type="button"
-                onClick={onOpenProviderSurveys}
-                className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Download className="w-4 h-4 text-slate-600" />
-                <span>Import Provider Surveys</span>
-              </button>
-            )}
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {onOpenExportConfigs && (
             <button
               type="button"
-              onClick={onLoadStarterPack}
-              disabled={seeding}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={onOpenExportConfigs}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Database className="w-4 h-4 text-slate-500" />
-              <span>{seeding ? 'Loading Sample Data...' : 'Load Sample Dataset'}</span>
+              <Download className="w-4 h-4 text-slate-600" />
+              <span>Export Configs</span>
             </button>
-          </div>
-        )}
+          )}
+          {canManageSurveys && (
+            <>
+              {onSaveExternalSurvey && (
+                <button
+                  type="button"
+                  onClick={() => setShowExternalModal(true)}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Link2 className="w-4 h-4 text-indigo-600" />
+                  <span>Add External Survey (URL)</span>
+                </button>
+              )}
+              {onOpenProviderSurveys && (
+                <button
+                  type="button"
+                  onClick={onOpenProviderSurveys}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Download className="w-4 h-4 text-slate-600" />
+                  <span>Import Provider Surveys</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onLoadStarterPack}
+                disabled={seeding}
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Database className="w-4 h-4 text-slate-500" />
+                <span>{seeding ? 'Loading Sample Data...' : 'Load Sample Dataset'}</span>
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {/* Realtime Activity Ticker & Baul Sync Console (Admin Only) */}
@@ -297,86 +348,129 @@ export function SurveysList({
           </p>
         </div>
       ) : (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
-                  <th className="py-3 px-5">Survey</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Status</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Data Source</th>
-                  <th className="py-3 px-4 text-right whitespace-nowrap">Questions</th>
-                  <th className="py-3 px-4 text-right whitespace-nowrap">Responses</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Updated</th>
-                  <th className="py-3 px-5 text-right whitespace-nowrap">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 text-sm">
-                {filteredSurveys.map((survey) => {
-                  const defaultSource = survey.defaultSourceId
-                    ? sourceMap.get(survey.defaultSourceId)
-                    : undefined;
-                  const shareUrl = buildTrackedSurveyUrl(survey.id, defaultSource);
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                    <th className="py-3 pl-5 pr-2 w-9">
+                      <input
+                        type="checkbox"
+                        checked={
+                          filteredSurveys.length > 0 &&
+                          filteredSurveys.every((s) => selectedSurveyIds.has(s.id))
+                        }
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setSelectedSurveyIds(new Set(filteredSurveys.map((s) => s.id)));
+                          } else {
+                            setSelectedSurveyIds(new Set());
+                          }
+                          setBulkDeleteConfirm(false);
+                        }}
+                        aria-label="Select all visible surveys"
+                        className="rounded border-slate-300 text-slate-900 cursor-pointer"
+                      />
+                    </th>
+                    <th className="py-3 px-4">Survey</th>
+                    <th className="py-3 px-4 whitespace-nowrap">Status</th>
+                    <th className="py-3 px-4 whitespace-nowrap">Data Source</th>
+                    <th className="py-3 px-4 text-right whitespace-nowrap">Questions</th>
+                    <th className="py-3 px-4 text-right whitespace-nowrap">Responses</th>
+                    <th className="py-3 px-4 whitespace-nowrap">Updated</th>
+                    <th className="py-3 px-5 text-right whitespace-nowrap">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 text-sm">
+                  {filteredSurveys.map((survey) => {
+                    const defaultSource = survey.defaultSourceId
+                      ? sourceMap.get(survey.defaultSourceId)
+                      : undefined;
+                    const shareUrl = buildTrackedSurveyUrl(survey.id, defaultSource);
+                    const isSelected = selectedSurveyIds.has(survey.id);
 
-                  const statusStyle =
-                    survey.status === 'published'
-                      ? 'text-emerald-700'
-                      : survey.status === 'draft'
-                      ? 'text-amber-700'
-                      : 'text-slate-500';
-                  const statusLabel =
-                    survey.status === 'published'
-                      ? 'Published'
-                      : survey.status === 'draft'
-                      ? 'Draft'
-                      : 'Archived';
+                    const statusStyle =
+                      survey.status === 'published'
+                        ? 'text-emerald-700'
+                        : survey.status === 'draft'
+                        ? 'text-amber-700'
+                        : 'text-slate-500';
+                    const statusLabel =
+                      survey.status === 'published'
+                        ? 'Published'
+                        : survey.status === 'draft'
+                        ? 'Draft'
+                        : 'Archived';
 
-                  return (
-                    <tr key={survey.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="py-3.5 px-5 min-w-[240px]">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <button
-                            type="button"
-                            onClick={() => onEditSurvey(survey)}
-                            className="font-medium text-slate-900 hover:underline text-left cursor-pointer"
-                          >
-                            {survey.title}
-                          </button>
+                    return (
+                      <tr
+                        key={survey.id}
+                        className={`hover:bg-slate-50/70 transition-colors ${
+                          isSelected ? 'bg-slate-50' : ''
+                        }`}
+                      >
+                        <td className="py-3.5 pl-5 pr-2 align-top">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={(e) => {
+                              setSelectedSurveyIds((prev) => {
+                                const next = new Set(prev);
+                                if (e.target.checked) next.add(survey.id);
+                                else next.delete(survey.id);
+                                return next;
+                              });
+                              setBulkDeleteConfirm(false);
+                            }}
+                            aria-label={`Select ${survey.title}`}
+                            className="rounded border-slate-300 text-slate-900 cursor-pointer mt-1"
+                          />
+                        </td>
+                        <td className="py-3.5 px-4 min-w-[240px]">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => onEditSurvey(survey)}
+                              className="font-medium text-slate-900 hover:underline text-left cursor-pointer"
+                            >
+                              {survey.title}
+                            </button>
+                            {survey.externalUrl && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-mono text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded">
+                                <Link2 className="w-3 h-3" />
+                                External URL
+                              </span>
+                            )}
+                          </div>
                           {survey.externalUrl && (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-mono text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded">
-                              <Link2 className="w-3 h-3" />
-                              External URL
-                            </span>
+                            <p className="text-[11px] font-mono text-slate-500 truncate max-w-md mt-0.5">
+                              {survey.externalUrl}
+                            </p>
                           )}
-                        </div>
-                        {survey.externalUrl && (
-                          <p className="text-[11px] font-mono text-slate-500 truncate max-w-md mt-0.5">
-                            {survey.externalUrl}
-                          </p>
-                        )}
-                        {survey.description && (
-                          <p className="text-xs text-slate-500 truncate max-w-md mt-0.5">
-                            {survey.description}
-                          </p>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <span className={`text-xs font-semibold ${statusStyle}`}>
-                          {statusLabel}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
-                        {defaultSource ? defaultSource.name : 'Direct Link'}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono text-xs text-slate-700 tabular-nums">
-                        {survey.questions.length}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono text-xs font-medium text-slate-900 tabular-nums">
-                        {survey.responseCount ?? 0}
-                      </td>
-                      <td className="py-3.5 px-4 text-xs text-slate-500 whitespace-nowrap tabular-nums">
-                        {formatDateShort(survey.updatedAt)}
-                      </td>
+                          {survey.description && (
+                            <p className="text-xs text-slate-500 truncate max-w-md mt-0.5">
+                              {survey.description}
+                            </p>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <span className={`text-xs font-semibold ${statusStyle}`}>
+                            {statusLabel}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
+                          {defaultSource ? defaultSource.name : 'Direct Link'}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono text-xs text-slate-700 tabular-nums">
+                          {survey.questions.length}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono text-xs font-medium text-slate-900 tabular-nums">
+                          {survey.responseCount ?? 0}
+                        </td>
+                        <td className="py-3.5 px-4 text-xs text-slate-500 whitespace-nowrap tabular-nums">
+                          {formatDateShort(survey.updatedAt)}
+                        </td>
                       <td className="py-3.5 px-5 text-right whitespace-nowrap">
                         {confirmDeleteId === survey.id ? (
                           <div className="inline-flex items-center gap-2">
@@ -479,6 +573,204 @@ export function SurveysList({
             </table>
           </div>
         </div>
+
+        {selectedSurveyIds.size > 0 && (
+          <BulkActionBar
+            selectedCount={selectedSurveyIds.size}
+            entityLabel="survey(s)"
+            variant="light"
+            onClearSelection={() => {
+              setSelectedSurveyIds(new Set());
+              setBulkDeleteConfirm(false);
+            }}
+          >
+            {canManageSurveys && onBatchUpdateSurveys && (
+              <>
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={async () => {
+                    setBulkBusy(true);
+                    try {
+                      await onBatchUpdateSurveys(Array.from(selectedSurveyIds), {
+                        status: 'published',
+                      });
+                      setSelectedSurveyIds(new Set());
+                    } finally {
+                      setBulkBusy(false);
+                    }
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Publish
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={async () => {
+                    setBulkBusy(true);
+                    try {
+                      await onBatchUpdateSurveys(Array.from(selectedSurveyIds), {
+                        status: 'draft',
+                      });
+                      setSelectedSurveyIds(new Set());
+                    } finally {
+                      setBulkBusy(false);
+                    }
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Set Draft
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={async () => {
+                    setBulkBusy(true);
+                    try {
+                      await onBatchUpdateSurveys(Array.from(selectedSurveyIds), {
+                        status: 'archived',
+                      });
+                      setSelectedSurveyIds(new Set());
+                    } finally {
+                      setBulkBusy(false);
+                    }
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Archive
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() => {
+                    setBulkEditStatus('skip');
+                    setBulkEditSourceId('__skip__');
+                    setBulkEditCompletionMessage('');
+                    setBulkEditRedirectUrl('');
+                    setBulkEditOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Bulk Edit...</span>
+                </button>
+                {dataSources.length > 0 && (
+                  <div className="inline-flex items-center gap-1">
+                    <select
+                      value={bulkSourceId}
+                      onChange={(e) => setBulkSourceId(e.target.value)}
+                      aria-label="Bulk assign default data source"
+                      className="px-2 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-800 max-w-[160px]"
+                    >
+                      <option value="">Assign Source...</option>
+                      {dataSources.map((ds) => (
+                        <option key={ds.id} value={ds.id}>
+                          {ds.name}
+                        </option>
+                      ))}
+                    </select>
+                    {bulkSourceId && (
+                      <button
+                        type="button"
+                        disabled={bulkBusy}
+                        onClick={async () => {
+                          setBulkBusy(true);
+                          try {
+                            await onBatchUpdateSurveys(Array.from(selectedSurveyIds), {
+                              defaultSourceId: bulkSourceId,
+                            });
+                            setBulkSourceId('');
+                            setSelectedSurveyIds(new Set());
+                          } finally {
+                            setBulkBusy(false);
+                          }
+                        }}
+                        className="px-2.5 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Assign
+                      </button>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                const selected = surveys.filter((s) => selectedSurveyIds.has(s.id));
+                const bundle = buildWorkspaceConfigBundle({
+                  exportedBy: user?.email || 'admin',
+                  dataSources: [],
+                  surveys: selected,
+                  webhooks: [],
+                  routers: [],
+                });
+                downloadJsonBundle(bundle, `selected-surveys-${selected.length}.json`);
+              }}
+              className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Export JSON
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const selected = surveys.filter((s) => selectedSurveyIds.has(s.id));
+                exportCatalogToCsvTables({
+                  table: 'surveys',
+                  dataSources,
+                  surveys: selected,
+                  webhooks: [],
+                });
+              }}
+              className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Export CSV
+            </button>
+
+            {canManageSurveys && onBatchDeleteSurveys && (
+              bulkDeleteConfirm ? (
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={async () => {
+                      setBulkBusy(true);
+                      try {
+                        await onBatchDeleteSurveys(Array.from(selectedSurveyIds));
+                        setSelectedSurveyIds(new Set());
+                        setBulkDeleteConfirm(false);
+                      } finally {
+                        setBulkBusy(false);
+                      }
+                    }}
+                    className="px-2.5 py-1.5 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {bulkBusy ? 'Deleting...' : `Confirm Delete (${selectedSurveyIds.size})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBulkDeleteConfirm(false)}
+                    className="px-2 py-1 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setBulkDeleteConfirm(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Selected</span>
+                </button>
+              )
+            )}
+          </BulkActionBar>
+        )}
+      </div>
       )}
 
       {/* Embed Survey Modal */}
@@ -574,6 +866,132 @@ export function SurveysList({
             onRefreshWorkspace();
           }}
         />
+      )}
+
+      {/* Bulk Edit Surveys Modal */}
+      {bulkEditOpen && onBatchUpdateSurveys && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h2 className="font-display text-lg font-bold text-slate-900">
+                  Bulk Edit {selectedSurveyIds.size} Survey(s)
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Leave any field unchanged to preserve each survey&apos;s current setting.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBulkEditOpen(false)}
+                className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md cursor-pointer"
+                aria-label="Close bulk edit modal"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Status Override
+                </label>
+                <select
+                  value={bulkEditStatus}
+                  onChange={(e) => setBulkEditStatus(e.target.value as 'skip' | SurveyStatus)}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                >
+                  <option value="skip">Keep existing status</option>
+                  <option value="published">Published</option>
+                  <option value="draft">Draft</option>
+                  <option value="archived">Archived</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Default Data Source
+                </label>
+                <select
+                  value={bulkEditSourceId}
+                  onChange={(e) => setBulkEditSourceId(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                >
+                  <option value="__skip__">Keep existing source</option>
+                  <option value="">Direct Link (Unlink Source)</option>
+                  {dataSources.map((ds) => (
+                    <option key={ds.id} value={ds.id}>
+                      {ds.name} ({ds.status})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Completion Redirect URL (optional)
+              </label>
+              <input
+                type="url"
+                value={bulkEditRedirectUrl}
+                onChange={(e) => setBulkEditRedirectUrl(e.target.value)}
+                placeholder="https://router.example.com/complete?psid={psid}"
+                className="w-full px-3 py-2 font-mono text-xs border border-slate-200 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Completion Message Override (optional)
+              </label>
+              <textarea
+                rows={2}
+                value={bulkEditCompletionMessage}
+                onChange={(e) => setBulkEditCompletionMessage(e.target.value)}
+                placeholder="Leave blank to keep existing completion message"
+                className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setBulkEditOpen(false)}
+                className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={bulkBusy}
+                onClick={async () => {
+                  const patch: Parameters<typeof onBatchUpdateSurveys>[1] = {};
+                  if (bulkEditStatus !== 'skip') patch.status = bulkEditStatus;
+                  if (bulkEditSourceId !== '__skip__') patch.defaultSourceId = bulkEditSourceId;
+                  if (bulkEditRedirectUrl.trim()) patch.redirectUrl = bulkEditRedirectUrl.trim();
+                  if (bulkEditCompletionMessage.trim()) {
+                    patch.completionMessage = bulkEditCompletionMessage.trim();
+                  }
+                  if (Object.keys(patch).length === 0) {
+                    setBulkEditOpen(false);
+                    return;
+                  }
+                  setBulkBusy(true);
+                  try {
+                    await onBatchUpdateSurveys(Array.from(selectedSurveyIds), patch);
+                    setBulkEditOpen(false);
+                    setSelectedSurveyIds(new Set());
+                  } finally {
+                    setBulkBusy(false);
+                  }
+                }}
+                className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+              >
+                {bulkBusy ? 'Updating...' : `Apply to ${selectedSurveyIds.size} Survey(s)`}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Add External Survey Modal */}

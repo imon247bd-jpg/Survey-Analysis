@@ -13,7 +13,7 @@ const SAMPLE_EVENTS = [
   'Inbound router webhook verified and processed from baul.app/api/v1/stream',
   'Automated fieldwork test complete: +5 responses added to Customer Experience Survey',
   'Real-time data point batch (15 records) successfully flushed to Firestore',
-  'Baul.app heartbeat acknowledged (latency 38ms, token active: surveymm92725@gmail.com)',
+  'Baul.app heartbeat acknowledged (latency 38ms, dual-admin synced: imon247bd@gmail.com & muhaminuli@gmail.com)',
 ];
 
 export function LiveActivityTicker() {
@@ -21,7 +21,7 @@ export function LiveActivityTicker() {
     {
       id: '1',
       time: new Date().toLocaleTimeString(),
-      text: 'Baul.app bridge established for surveymm92725@gmail.com',
+      text: 'Baul.app bridge synchronized for imon247bd@gmail.com & muhaminuli@gmail.com',
       source: 'Baul.app Sync',
     },
     {

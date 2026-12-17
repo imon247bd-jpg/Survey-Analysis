@@ -5,6 +5,7 @@ import {
   BarChart3,
   Bell,
   Bot,
+  Download,
   FileSpreadsheet,
   GitBranch,
   LogOut,
@@ -37,6 +38,7 @@ interface WorkspaceLayoutProps {
   onNewSurvey: () => void;
   onOpenWebhooks?: () => void;
   onOpenTeamRoles?: () => void;
+  onOpenExportConfigs?: () => void;
   onSignOut: () => void;
   topSearchSlot?: React.ReactNode;
   children: React.ReactNode;
@@ -64,6 +66,7 @@ export function WorkspaceLayout({
   onNewSurvey,
   onOpenWebhooks,
   onOpenTeamRoles,
+  onOpenExportConfigs,
   onSignOut,
   topSearchSlot,
   children,
@@ -248,6 +251,16 @@ export function WorkspaceLayout({
           {topSearchSlot}
 
           <div className="flex items-center gap-3 shrink-0">
+            {onOpenExportConfigs && (
+              <button
+                type="button"
+                onClick={onOpenExportConfigs}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-slate-500" />
+                <span className="hidden sm:inline">Export Configs</span>
+              </button>
+            )}
             {secondaryAction && (
               <button
                 type="button"

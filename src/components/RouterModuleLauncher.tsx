@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   AppWindow,
   Box,
   Carrot,
@@ -36,6 +37,7 @@ import {
   Waves,
   Zap,
 } from 'lucide-react';
+import { getModulesForRouter } from '../data/faulModulesData';
 import type { BaulRouterItem, RouterCapabilityMode } from '../types/jumper';
 
 interface RouterVisualMeta {
@@ -538,6 +540,9 @@ export function AvailableModulesGrid({
               router.moduleModes && router.moduleModes.length > 0
                 ? router.moduleModes
                 : ['Hostname', 'Generator'];
+            const maintCount = getModulesForRouter(router).filter(
+              (m) => m.status === 'maintenance'
+            ).length;
 
             return (
               <div
@@ -554,6 +559,8 @@ export function AvailableModulesGrid({
                 className={`group rounded-xl border p-3.5 transition-colors cursor-pointer flex flex-col justify-between gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 ${
                   isSelected
                     ? 'bg-slate-50 border-slate-900'
+                    : maintCount > 0
+                    ? 'bg-amber-50/30 border-amber-200 hover:border-amber-300'
                     : 'bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50/70'
                 }`}
               >
@@ -565,13 +572,22 @@ export function AvailableModulesGrid({
                       <Icon className={`w-4 h-4 ${visual.tileText}`} />
                     </div>
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <h3 className="font-display text-xs font-bold text-slate-900 truncate">
                           {label}
                         </h3>
                         {isRecent && (
                           <span className="text-[10px] font-semibold text-indigo-700 shrink-0">
                             Recent
+                          </span>
+                        )}
+                        {maintCount > 0 && (
+                          <span
+                            className="inline-flex items-center gap-0.5 text-[10px] font-mono font-semibold text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.2 rounded shrink-0"
+                            title={`${maintCount} sub-module(s) flagged for maintenance (still editable & testable)`}
+                          >
+                            <AlertTriangle className="w-2.5 h-2.5 text-amber-700" />
+                            <span>Maint ({maintCount})</span>
                           </span>
                         )}
                       </div>

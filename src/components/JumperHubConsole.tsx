@@ -19,6 +19,7 @@ import {
   Layers,
   Lightbulb,
   Pause,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -29,6 +30,8 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  Wrench,
+  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -38,6 +41,7 @@ import {
   type DataSourceStatus,
   type ProviderType,
   type SurveyDoc,
+  type SurveyStatus,
   type UserRole,
 } from '../types/survey';
 import type {
@@ -51,6 +55,7 @@ import {
   BAUL_SIS2_ENDPOINTS,
   BAUL_TOKENS_LIBRARY,
 } from '../data/baulRoutersData';
+import { getModulesForRouter } from '../data/faulModulesData';
 import {
   PROVIDER_SURVEY_TEMPLATES,
   type ProviderSurveyTemplate,
@@ -75,6 +80,12 @@ import {
 import { JumperSimulationSandbox } from './JumperSimulationSandbox';
 import { RouterAnalyticsTab } from './RouterAnalyticsTab';
 import { AvailableModulesGrid, RouterDropdownSelect } from './RouterModuleLauncher';
+import { BulkActionBar } from './BulkActionBar';
+import {
+  buildWorkspaceConfigBundle,
+  downloadJsonBundle,
+  exportCatalogToCsvTables,
+} from '../lib/configExporter';
 
 type ImportSourcePayload = {
   name: string;
@@ -328,6 +339,32 @@ interface JumperHubConsoleProps {
     createdSourcesCount: number;
     skippedCount: number;
   }>;
+  onBatchUpdateDataSources?: (
+    sourceIds: string[],
+    patch: {
+      status?: DataSourceStatus;
+      providerType?: ProviderType;
+      notes?: string;
+      trackedParams?: string[];
+      trackedParamsMode?: 'replace' | 'append';
+      redirectCompleteUrl?: string;
+      redirectTerminateUrl?: string;
+      redirectQuotafullUrl?: string;
+      callbackUrl?: string;
+      customFaulStatus?: 'operational' | 'maintenance';
+    }
+  ) => Promise<void>;
+  onBatchDeleteDataSources?: (sourceIds: string[]) => Promise<void>;
+  onBatchUpdateSurveys?: (
+    surveyIds: string[],
+    patch: {
+      status?: SurveyStatus;
+      defaultSourceId?: string;
+      completionMessage?: string;
+      redirectUrl?: string;
+    }
+  ) => Promise<void>;
+  onBatchDeleteSurveys?: (surveyIds: string[]) => Promise<void>;
   onCopyLink: (url: string) => void;
   onOpenSurvey?: (surveyId: string) => void;
   onOpenInStudio?: (routerId: string, mode: 'builder' | 'generator' | 'checker') => void;
@@ -344,6 +381,10 @@ export function JumperHubConsole({
   onImportToDatabase,
   onBatchImportToDatabase,
   onImportProviderSurveys,
+  onBatchUpdateDataSources,
+  onBatchDeleteDataSources,
+  onBatchUpdateSurveys,
+  onBatchDeleteSurveys,
   onCopyLink,
   onOpenSurvey,
   onOpenInStudio,
@@ -383,6 +424,22 @@ export function JumperHubConsole({
   // Batch Multi-URL Router Importer State
   const [batchSnippetText, setBatchSnippetText] = useState('');
   const [batchSnippetImporting, setBatchSnippetImporting] = useState(false);
+
+  // Router Catalog Multi-Select Bulk State
+  const [selectedCatalogRouterIds, setSelectedCatalogRouterIds] = useState<Set<string>>(new Set());
+  const [catalogBulkBusy, setCatalogBulkBusy] = useState(false);
+  const [catalogBulkDeleteConfirm, setCatalogBulkDeleteConfirm] = useState(false);
+
+  // Section 1 Workspace DB Multi-Select Bulk State
+  const [selectedDbSourceIds, setSelectedDbSourceIds] = useState<Set<string>>(new Set());
+  const [selectedDbSurveyIds, setSelectedDbSurveyIds] = useState<Set<string>>(new Set());
+  const [dbBulkBusy, setDbBulkBusy] = useState(false);
+  const [dbBulkDeleteConfirm, setDbBulkDeleteConfirm] = useState(false);
+  const [dbBulkEditOpen, setDbBulkEditOpen] = useState(false);
+  const [dbBulkEditStatus, setDbBulkEditStatus] = useState<'skip' | DataSourceStatus>('skip');
+  const [dbBulkEditProvider, setDbBulkEditProvider] = useState<'' | ProviderType>('');
+  const [dbBulkEditCompleteUrl, setDbBulkEditCompleteUrl] = useState('');
+  const [dbBulkEditNotes, setDbBulkEditNotes] = useState('');
 
   const visibleRouters = useMemo(() => {
     if (isAdmin) return BAUL_ROUTER_MODULES;
@@ -1319,19 +1376,31 @@ export function JumperHubConsole({
     }
   };
 
-  const connectedRouterIds = useMemo(() => {
-    const existingUrls = new Set(userDataSources.map((s) => s.baseUrl.toLowerCase()));
-    const existingNames = new Set(userDataSources.map((s) => s.name.toLowerCase()));
-    const connected = new Set(importedIds);
+  const connectedSourceByRouterId = useMemo(() => {
+    const map = new Map<string, DataSourceDoc>();
     visibleRouters.forEach((r) => {
-      if (existingUrls.has(r.baseUrl.toLowerCase()) || existingNames.has(r.name.toLowerCase())) {
-        connected.add(r.id);
-      }
+      const rUrl = r.baseUrl.toLowerCase();
+      const rName = r.name.toLowerCase();
+      const match = userDataSources.find(
+        (s) =>
+          (rUrl && s.baseUrl.toLowerCase() === rUrl) ||
+          s.name.toLowerCase() === rName
+      );
+      if (match) map.set(r.id, match);
     });
-    return connected;
-  }, [userDataSources, importedIds, visibleRouters]);
+    return map;
+  }, [userDataSources, visibleRouters]);
 
-  const buildRouterPayload = (router: BaulRouterItem): ImportSourcePayload => {
+  const connectedRouterIds = useMemo(() => {
+    const connected = new Set(importedIds);
+    connectedSourceByRouterId.forEach((_, routerId) => connected.add(routerId));
+    return connected;
+  }, [importedIds, connectedSourceByRouterId]);
+
+  const buildRouterPayload = (
+    router: BaulRouterItem,
+    statusOverride: DataSourceStatus = 'active'
+  ): ImportSourcePayload => {
     const defParams: Record<string, string> = {};
     router.inputs.forEach((inp) => {
       defParams[inp.param] = inp.example;
@@ -1359,7 +1428,7 @@ export function JumperHubConsole({
           ? ''
           : quotaOut?.urlTemplate || '',
       callbackUrl: '',
-      status: 'active',
+      status: statusOverride,
       notes: isAdmin
         ? `Baul.app Module (${router.baulModuleUrl || router.id}): ${router.description}`
         : `Router Preset (${router.provider}): ${scrubWhiteLabel(router.description, false)}`,
@@ -1396,7 +1465,7 @@ export function JumperHubConsole({
 
     setBatchImporting(true);
     try {
-      const payloads = missing.map(buildRouterPayload);
+      const payloads = missing.map((r) => buildRouterPayload(r));
       if (onBatchImportToDatabase) {
         await onBatchImportToDatabase(payloads);
       } else {
@@ -2679,7 +2748,7 @@ export function JumperHubConsole({
       {/* SECTION 1: USER'S APP DATABASE MATCHES (RANKED FIRST ON TOP) */}
       {(activeTab === 'all' || activeTab === 'routers') && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
               <Database className="w-4 h-4 text-blue-700" />
               <span>Your Workspace Database (Prioritized First)</span>
@@ -2688,11 +2757,59 @@ export function JumperHubConsole({
                 {matchedUserDatabase.surveys.length + matchedUserDatabase.dataSources.length} records
               </span>
             </div>
-            {query && (
-              <span className="text-xs text-slate-500">
-                Query: <code className="bg-slate-100 px-1.5 py-0.5 rounded font-mono text-slate-800">{query}</code>
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-2.5">
+              {matchedUserDatabase.dataSources.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const allSelected = matchedUserDatabase.dataSources.every((d) =>
+                      selectedDbSourceIds.has(d.id)
+                    );
+                    if (allSelected) {
+                      setSelectedDbSourceIds(new Set());
+                    } else {
+                      setSelectedDbSourceIds(
+                        new Set(matchedUserDatabase.dataSources.map((d) => d.id))
+                      );
+                    }
+                    setDbBulkDeleteConfirm(false);
+                  }}
+                  className="text-xs font-medium text-blue-700 hover:underline cursor-pointer"
+                >
+                  {matchedUserDatabase.dataSources.every((d) => selectedDbSourceIds.has(d.id))
+                    ? `Deselect Sources (${matchedUserDatabase.dataSources.length})`
+                    : `Select Sources (${matchedUserDatabase.dataSources.length})`}
+                </button>
+              )}
+              {matchedUserDatabase.surveys.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const allSelected = matchedUserDatabase.surveys.every((s) =>
+                      selectedDbSurveyIds.has(s.id)
+                    );
+                    if (allSelected) {
+                      setSelectedDbSurveyIds(new Set());
+                    } else {
+                      setSelectedDbSurveyIds(
+                        new Set(matchedUserDatabase.surveys.map((s) => s.id))
+                      );
+                    }
+                    setDbBulkDeleteConfirm(false);
+                  }}
+                  className="text-xs font-medium text-slate-700 hover:underline cursor-pointer"
+                >
+                  {matchedUserDatabase.surveys.every((s) => selectedDbSurveyIds.has(s.id))
+                    ? `Deselect Surveys (${matchedUserDatabase.surveys.length})`
+                    : `Select Surveys (${matchedUserDatabase.surveys.length})`}
+                </button>
+              )}
+              {query && (
+                <span className="text-xs text-slate-500">
+                  Query: <code className="bg-slate-100 px-1.5 py-0.5 rounded font-mono text-slate-800">{query}</code>
+                </span>
+              )}
+            </div>
           </div>
 
           {!hasDbMatches ? (
@@ -2712,29 +2829,58 @@ export function JumperHubConsole({
                 const dsKey = `ds_${ds.id}`;
                 const disp = dispatchResults[dsKey];
                 const isMacroOpen = openMacroDropdownKey === dsKey;
+                const isDbChecked = selectedDbSourceIds.has(ds.id);
                 return (
                   <div
                     key={ds.id}
-                    className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 hover:border-slate-300 transition-colors"
+                    className={`bg-white border rounded-xl p-5 space-y-3 transition-colors ${
+                      isDbChecked
+                        ? 'border-indigo-500 ring-1 ring-indigo-500/20'
+                        : ds.status === 'maintenance'
+                        ? 'border-amber-300'
+                        : 'border-slate-200 hover:border-slate-300'
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="text-[11px] font-semibold text-blue-700 uppercase tracking-wider mb-0.5">
-                          Your Data Source · {ds.providerType}
-                        </p>
-                        <h3 className="font-display text-base font-bold text-slate-900 truncate">
-                          {ds.name}
-                        </h3>
-                        <p className="text-xs text-slate-500 font-mono truncate mt-0.5">
-                          {ds.trackedParams.join(' · ') || 'pid · psid · mid · sid'}
-                        </p>
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={isDbChecked}
+                          onChange={(e) => {
+                            setSelectedDbSourceIds((prev) => {
+                              const next = new Set(prev);
+                              if (e.target.checked) next.add(ds.id);
+                              else next.delete(ds.id);
+                              return next;
+                            });
+                            setDbBulkDeleteConfirm(false);
+                          }}
+                          aria-label={`Select data source ${ds.name}`}
+                          className="mt-1 rounded border-slate-300 text-slate-900 cursor-pointer shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-semibold text-blue-700 uppercase tracking-wider mb-0.5">
+                            Your Data Source · {ds.providerType}
+                          </p>
+                          <h3 className="font-display text-base font-bold text-slate-900 truncate">
+                            {ds.name}
+                          </h3>
+                          <p className="text-xs text-slate-500 font-mono truncate mt-0.5">
+                            {ds.trackedParams.join(' · ') || 'pid · psid · mid · sid'}
+                          </p>
+                        </div>
                       </div>
                       <span
-                        className={`text-xs font-semibold capitalize shrink-0 ${
-                          ds.status === 'active' ? 'text-emerald-700' : 'text-amber-700'
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold capitalize rounded border shrink-0 ${
+                          ds.status === 'active'
+                            ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                            : ds.status === 'maintenance'
+                            ? 'text-amber-900 bg-amber-50 border-amber-300'
+                            : 'text-slate-700 bg-slate-100 border-slate-200'
                         }`}
                       >
-                        {ds.status}
+                        {ds.status === 'maintenance' && <Wrench className="w-3 h-3" />}
+                        <span>{ds.status}</span>
                       </span>
                     </div>
 
@@ -2960,23 +3106,45 @@ export function JumperHubConsole({
                 const svKey = `sv_${survey.id}`;
                 const disp = dispatchResults[svKey];
                 const isMacroOpen = openMacroDropdownKey === svKey;
+                const isSvChecked = selectedDbSurveyIds.has(survey.id);
 
                 return (
                   <div
                     key={survey.id}
-                    className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 hover:border-slate-300 transition-colors"
+                    className={`bg-white border rounded-xl p-5 space-y-3 transition-colors ${
+                      isSvChecked
+                        ? 'border-indigo-500 ring-1 ring-indigo-500/20'
+                        : 'border-slate-200 hover:border-slate-300'
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider mb-0.5">
-                          Your Survey{linkedSource ? ` · ${linkedSource.providerType}` : ''}
-                        </p>
-                        <h3 className="font-display text-base font-bold text-slate-900 truncate">
-                          {survey.title}
-                        </h3>
-                        <p className="text-xs text-slate-500 truncate mt-0.5">
-                          {survey.description || 'Custom survey study'}
-                        </p>
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={isSvChecked}
+                          onChange={(e) => {
+                            setSelectedDbSurveyIds((prev) => {
+                              const next = new Set(prev);
+                              if (e.target.checked) next.add(survey.id);
+                              else next.delete(survey.id);
+                              return next;
+                            });
+                            setDbBulkDeleteConfirm(false);
+                          }}
+                          aria-label={`Select survey ${survey.title}`}
+                          className="mt-1 rounded border-slate-300 text-slate-900 cursor-pointer shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider mb-0.5">
+                            Your Survey{linkedSource ? ` · ${linkedSource.providerType}` : ''}
+                          </p>
+                          <h3 className="font-display text-base font-bold text-slate-900 truncate">
+                            {survey.title}
+                          </h3>
+                          <p className="text-xs text-slate-500 truncate mt-0.5">
+                            {survey.description || 'Custom survey study'}
+                          </p>
+                        </div>
                       </div>
                       <span
                         className={`text-xs font-semibold capitalize shrink-0 ${
@@ -3147,6 +3315,187 @@ export function JumperHubConsole({
                 );
               })}
             </div>
+          )}
+
+          {(selectedDbSourceIds.size > 0 || selectedDbSurveyIds.size > 0) && (
+            <BulkActionBar
+              selectedCount={selectedDbSourceIds.size + selectedDbSurveyIds.size}
+              entityLabel={
+                selectedDbSourceIds.size > 0 && selectedDbSurveyIds.size > 0
+                  ? `${selectedDbSourceIds.size} source(s) + ${selectedDbSurveyIds.size} survey(s)`
+                  : selectedDbSourceIds.size > 0
+                  ? 'data source(s)'
+                  : 'survey(s)'
+              }
+              variant="light"
+              onClearSelection={() => {
+                setSelectedDbSourceIds(new Set());
+                setSelectedDbSurveyIds(new Set());
+                setDbBulkDeleteConfirm(false);
+              }}
+            >
+              {canManageSources && selectedDbSourceIds.size > 0 && onBatchUpdateDataSources && (
+                <>
+                  <button
+                    type="button"
+                    disabled={dbBulkBusy}
+                    onClick={async () => {
+                      setDbBulkBusy(true);
+                      try {
+                        await onBatchUpdateDataSources(Array.from(selectedDbSourceIds), {
+                          status: 'active',
+                        });
+                        setSelectedDbSourceIds(new Set());
+                      } finally {
+                        setDbBulkBusy(false);
+                      }
+                    }}
+                    className="px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Set Sources Active
+                  </button>
+                  <button
+                    type="button"
+                    disabled={dbBulkBusy}
+                    onClick={async () => {
+                      setDbBulkBusy(true);
+                      try {
+                        await onBatchUpdateDataSources(Array.from(selectedDbSourceIds), {
+                          status: 'maintenance',
+                        });
+                        setSelectedDbSourceIds(new Set());
+                      } finally {
+                        setDbBulkBusy(false);
+                      }
+                    }}
+                    className="px-2.5 py-1.5 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded-lg hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Set Maintenance
+                  </button>
+                  <button
+                    type="button"
+                    disabled={dbBulkBusy}
+                    onClick={async () => {
+                      setDbBulkBusy(true);
+                      try {
+                        await onBatchUpdateDataSources(Array.from(selectedDbSourceIds), {
+                          status: 'paused',
+                        });
+                        setSelectedDbSourceIds(new Set());
+                      } finally {
+                        setDbBulkBusy(false);
+                      }
+                    }}
+                    className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Set Paused
+                  </button>
+                  <button
+                    type="button"
+                    disabled={dbBulkBusy}
+                    onClick={() => {
+                      setDbBulkEditStatus('skip');
+                      setDbBulkEditProvider('');
+                      setDbBulkEditCompleteUrl('');
+                      setDbBulkEditNotes('');
+                      setDbBulkEditOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>Bulk Edit Sources...</span>
+                  </button>
+                </>
+              )}
+
+              {canManageSurveys && selectedDbSurveyIds.size > 0 && onBatchUpdateSurveys && (
+                <>
+                  <button
+                    type="button"
+                    disabled={dbBulkBusy}
+                    onClick={async () => {
+                      setDbBulkBusy(true);
+                      try {
+                        await onBatchUpdateSurveys(Array.from(selectedDbSurveyIds), {
+                          status: 'published',
+                        });
+                        setSelectedDbSurveyIds(new Set());
+                      } finally {
+                        setDbBulkBusy(false);
+                      }
+                    }}
+                    className="px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Publish Surveys
+                  </button>
+                  <button
+                    type="button"
+                    disabled={dbBulkBusy}
+                    onClick={async () => {
+                      setDbBulkBusy(true);
+                      try {
+                        await onBatchUpdateSurveys(Array.from(selectedDbSurveyIds), {
+                          status: 'draft',
+                        });
+                        setSelectedDbSurveyIds(new Set());
+                      } finally {
+                        setDbBulkBusy(false);
+                      }
+                    }}
+                    className="px-2.5 py-1.5 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Draft Surveys
+                  </button>
+                </>
+              )}
+
+              {((canManageSources && selectedDbSourceIds.size > 0 && onBatchDeleteDataSources) ||
+                (canManageSurveys && selectedDbSurveyIds.size > 0 && onBatchDeleteSurveys)) && (
+                dbBulkDeleteConfirm ? (
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={dbBulkBusy}
+                      onClick={async () => {
+                        setDbBulkBusy(true);
+                        try {
+                          if (selectedDbSourceIds.size > 0 && onBatchDeleteDataSources) {
+                            await onBatchDeleteDataSources(Array.from(selectedDbSourceIds));
+                          }
+                          if (selectedDbSurveyIds.size > 0 && onBatchDeleteSurveys) {
+                            await onBatchDeleteSurveys(Array.from(selectedDbSurveyIds));
+                          }
+                          setSelectedDbSourceIds(new Set());
+                          setSelectedDbSurveyIds(new Set());
+                          setDbBulkDeleteConfirm(false);
+                        } finally {
+                          setDbBulkBusy(false);
+                        }
+                      }}
+                      className="px-2.5 py-1.5 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {dbBulkBusy ? 'Deleting...' : 'Confirm Delete Selected'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDbBulkDeleteConfirm(false)}
+                      className="px-2 py-1 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setDbBulkDeleteConfirm(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete Selected</span>
+                  </button>
+                )
+              )}
+            </BulkActionBar>
           )}
         </div>
       )}
@@ -3674,7 +4023,7 @@ export function JumperHubConsole({
             title="Available Modules"
           />
 
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
               <Layers className="w-4 h-4 text-slate-800" />
               <span>
@@ -3683,36 +4032,98 @@ export function JumperHubConsole({
                   : `Sample Router Presets & Specifications (${matchedRouters.length})`}
               </span>
             </div>
-            <span className="text-xs text-slate-500 font-mono">
-              {isAdmin ? 'Upstream Baul.app catalog' : 'White-labeled provider templates'}
-            </span>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  const allSelected =
+                    matchedRouters.length > 0 &&
+                    matchedRouters.every((r) => selectedCatalogRouterIds.has(r.id));
+                  if (allSelected) {
+                    setSelectedCatalogRouterIds(new Set());
+                  } else {
+                    setSelectedCatalogRouterIds(new Set(matchedRouters.map((r) => r.id)));
+                  }
+                }}
+                className="text-xs font-medium text-slate-700 hover:text-slate-900 underline cursor-pointer"
+              >
+                {matchedRouters.length > 0 &&
+                matchedRouters.every((r) => selectedCatalogRouterIds.has(r.id))
+                  ? 'Deselect Visible'
+                  : 'Select All Visible'}
+              </button>
+              <span className="text-xs text-slate-500 font-mono">
+                {isAdmin ? 'Upstream Baul.app catalog' : 'White-labeled provider templates'}
+              </span>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {matchedRouters.map((router) => {
+              const connectedDs = connectedSourceByRouterId.get(router.id);
               const isImported = connectedRouterIds.has(router.id);
               const isSelected = selectedRouter.id === router.id;
+              const isChecked = selectedCatalogRouterIds.has(router.id);
               const displayName = scrubWhiteLabel(router.name, isAdmin);
               const displayProvider = scrubWhiteLabel(router.provider, isAdmin);
               const displayDesc = scrubWhiteLabel(router.description, isAdmin);
               const safeRefs = isAdmin
                 ? router.references
                 : router.references.filter((ref) => !ref.url.toLowerCase().includes('baul.app'));
+              const maintModuleCount = getModulesForRouter(router).filter(
+                (m) => m.status === 'maintenance'
+              ).length;
+              const isDbMaintenance = connectedDs?.status === 'maintenance';
 
               return (
                 <div
                   key={router.id}
                   className={`bg-white border rounded-xl p-6 space-y-4 transition-all ${
-                    isSelected ? 'border-slate-900 ring-1 ring-slate-900/15' : 'border-slate-200'
+                    isChecked
+                      ? 'border-indigo-500 ring-1 ring-indigo-500/20'
+                      : isDbMaintenance || maintModuleCount > 0
+                      ? 'border-amber-300'
+                      : isSelected
+                      ? 'border-slate-900 ring-1 ring-slate-900/15'
+                      : 'border-slate-200'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="text-xs font-mono text-slate-500 mb-1">
-                        {displayProvider} · {router.category}
-                      </p>
-                      <h3 className="font-display text-lg font-bold text-slate-900">{displayName}</h3>
-                      <p className="text-xs text-slate-600 mt-1 leading-relaxed">{displayDesc}</p>
+                    <div className="flex items-start gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={(e) => {
+                          setSelectedCatalogRouterIds((prev) => {
+                            const next = new Set(prev);
+                            if (e.target.checked) next.add(router.id);
+                            else next.delete(router.id);
+                            return next;
+                          });
+                          setCatalogBulkDeleteConfirm(false);
+                        }}
+                        aria-label={`Select router ${displayName}`}
+                        className="mt-1 rounded border-slate-300 text-slate-900 cursor-pointer shrink-0"
+                      />
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                          <p className="text-xs font-mono text-slate-500">
+                            {displayProvider} · {router.category}
+                          </p>
+                          {(maintModuleCount > 0 || isDbMaintenance) && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded">
+                              <Wrench className="w-2.5 h-2.5" />
+                              <span>
+                                {isDbMaintenance
+                                  ? 'Maintenance'
+                                  : `Maint (${maintModuleCount})`}
+                              </span>
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="font-display text-lg font-bold text-slate-900">{displayName}</h3>
+                        <p className="text-xs text-slate-600 mt-1 leading-relaxed">{displayDesc}</p>
+                      </div>
                     </div>
 
                     {canManageSources && (
@@ -3722,14 +4133,20 @@ export function JumperHubConsole({
                         onClick={() => handleImportRouter(router)}
                         className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg shrink-0 cursor-pointer transition-colors ${
                           isImported
-                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                            ? isDbMaintenance
+                              ? 'bg-amber-50 text-amber-900 border border-amber-300'
+                              : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                             : 'bg-slate-900 text-white hover:bg-slate-800'
                         }`}
                       >
                         {isImported ? (
                           <>
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                            <span>Connected</span>
+                            {isDbMaintenance ? (
+                              <Wrench className="w-3.5 h-3.5 text-amber-700" />
+                            ) : (
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                            )}
+                            <span>{isDbMaintenance ? 'Maint' : 'Connected'}</span>
                           </>
                         ) : (
                           <>
@@ -4073,6 +4490,226 @@ export function JumperHubConsole({
               );
             })}
           </div>
+
+          {selectedCatalogRouterIds.size > 0 && (() => {
+            const connectedSelectedIds = Array.from(selectedCatalogRouterIds)
+              .map((rid) => connectedSourceByRouterId.get(rid)?.id)
+              .filter((id): id is string => Boolean(id));
+
+            return (
+              <BulkActionBar
+                selectedCount={selectedCatalogRouterIds.size}
+                entityLabel="router(s)"
+                variant="light"
+                onClearSelection={() => {
+                  setSelectedCatalogRouterIds(new Set());
+                  setCatalogBulkDeleteConfirm(false);
+                }}
+              >
+                {canManageSources && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={catalogBulkBusy}
+                      onClick={async () => {
+                        const targets = visibleRouters.filter(
+                          (r) =>
+                            selectedCatalogRouterIds.has(r.id) &&
+                            !connectedRouterIds.has(r.id)
+                        );
+                        if (targets.length === 0) {
+                          setStatusNotice({
+                            ok: true,
+                            text: 'All selected routers are already connected in Data Sources.',
+                          });
+                          setTimeout(() => setStatusNotice(null), 3000);
+                          return;
+                        }
+                        setCatalogBulkBusy(true);
+                        try {
+                          const payloads = targets.map((r) => buildRouterPayload(r, 'active'));
+                          if (onBatchImportToDatabase) {
+                            await onBatchImportToDatabase(payloads);
+                          } else {
+                            for (const p of payloads) {
+                              await onImportToDatabase(p);
+                            }
+                          }
+                          setImportedIds((prev) => new Set([...prev, ...targets.map((t) => t.id)]));
+                          setSelectedCatalogRouterIds(new Set());
+                        } finally {
+                          setCatalogBulkBusy(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{catalogBulkBusy ? 'Connecting...' : 'Connect Selected'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={catalogBulkBusy}
+                      onClick={async () => {
+                        const targets = visibleRouters.filter(
+                          (r) =>
+                            selectedCatalogRouterIds.has(r.id) &&
+                            !connectedRouterIds.has(r.id)
+                        );
+                        setCatalogBulkBusy(true);
+                        try {
+                          if (targets.length > 0) {
+                            const payloads = targets.map((r) =>
+                              buildRouterPayload(r, 'maintenance')
+                            );
+                            if (onBatchImportToDatabase) {
+                              await onBatchImportToDatabase(payloads);
+                            } else {
+                              for (const p of payloads) {
+                                await onImportToDatabase(p);
+                              }
+                            }
+                            setImportedIds((prev) => new Set([...prev, ...targets.map((t) => t.id)]));
+                          }
+                          if (connectedSelectedIds.length > 0 && onBatchUpdateDataSources) {
+                            await onBatchUpdateDataSources(connectedSelectedIds, {
+                              status: 'maintenance',
+                            });
+                          }
+                          setSelectedCatalogRouterIds(new Set());
+                        } finally {
+                          setCatalogBulkBusy(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded-lg hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Wrench className="w-3.5 h-3.5" />
+                      <span>Set / Connect Maintenance</span>
+                    </button>
+
+                    {connectedSelectedIds.length > 0 && onBatchUpdateDataSources && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={catalogBulkBusy}
+                          onClick={async () => {
+                            setCatalogBulkBusy(true);
+                            try {
+                              await onBatchUpdateDataSources(connectedSelectedIds, {
+                                status: 'active',
+                              });
+                              setSelectedCatalogRouterIds(new Set());
+                            } finally {
+                              setCatalogBulkBusy(false);
+                            }
+                          }}
+                          className="px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          Set Connected Active ({connectedSelectedIds.length})
+                        </button>
+                        <button
+                          type="button"
+                          disabled={catalogBulkBusy}
+                          onClick={async () => {
+                            setCatalogBulkBusy(true);
+                            try {
+                              await onBatchUpdateDataSources(connectedSelectedIds, {
+                                status: 'paused',
+                              });
+                              setSelectedCatalogRouterIds(new Set());
+                            } finally {
+                              setCatalogBulkBusy(false);
+                            }
+                          }}
+                          className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          Pause Connected ({connectedSelectedIds.length})
+                        </button>
+                      </>
+                    )}
+
+                    {connectedSelectedIds.length > 0 && onBatchDeleteDataSources && (
+                      catalogBulkDeleteConfirm ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={catalogBulkBusy}
+                            onClick={async () => {
+                              setCatalogBulkBusy(true);
+                              try {
+                                await onBatchDeleteDataSources(connectedSelectedIds);
+                                setImportedIds((prev) => {
+                                  const next = new Set(prev);
+                                  selectedCatalogRouterIds.forEach((rid) => next.delete(rid));
+                                  return next;
+                                });
+                                setSelectedCatalogRouterIds(new Set());
+                                setCatalogBulkDeleteConfirm(false);
+                              } finally {
+                                setCatalogBulkBusy(false);
+                              }
+                            }}
+                            className="px-2.5 py-1.5 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            Confirm Disconnect ({connectedSelectedIds.length})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setCatalogBulkDeleteConfirm(false)}
+                            className="px-2 py-1 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setCatalogBulkDeleteConfirm(true)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Remove Connected ({connectedSelectedIds.length})</span>
+                        </button>
+                      )
+                    )}
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const selected = visibleRouters.filter((r) => selectedCatalogRouterIds.has(r.id));
+                    const bundle = buildWorkspaceConfigBundle({
+                      exportedBy: isAdmin ? 'admin' : 'workspace',
+                      dataSources: [],
+                      surveys: [],
+                      webhooks: [],
+                      routers: selected,
+                    });
+                    downloadJsonBundle(bundle, `selected-routers-${selected.length}.json`);
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Export JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const selectedIds = Array.from(selectedCatalogRouterIds);
+                    exportCatalogToCsvTables({
+                      table: 'router_catalog',
+                      dataSources: [],
+                      surveys: [],
+                      webhooks: [],
+                      selectedRouterIds: selectedIds,
+                    });
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Export Sub-Modules CSV
+                </button>
+              </BulkActionBar>
+            );
+          })()}
         </div>
       )}
 
@@ -4616,6 +5253,134 @@ export function JumperHubConsole({
                 </p>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+      {dbBulkEditOpen && onBatchUpdateDataSources && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h2 className="font-display text-lg font-bold text-slate-900">
+                  Bulk Edit {selectedDbSourceIds.size} Workspace Data Source(s)
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Only populated fields will override existing settings across selected records.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDbBulkEditOpen(false)}
+                className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md cursor-pointer"
+                aria-label="Close bulk edit modal"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Status Override
+                </label>
+                <select
+                  value={dbBulkEditStatus}
+                  onChange={(e) => setDbBulkEditStatus(e.target.value as 'skip' | DataSourceStatus)}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                >
+                  <option value="skip">Keep existing status</option>
+                  <option value="active">Active</option>
+                  <option value="maintenance">Maintenance</option>
+                  <option value="paused">Paused</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Provider Override
+                </label>
+                <select
+                  value={dbBulkEditProvider}
+                  onChange={(e) => setDbBulkEditProvider(e.target.value as '' | ProviderType)}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                >
+                  <option value="">Keep existing provider</option>
+                  {(['Cint', 'Samplicio', 'Spectrum', 'Qualtrics', 'Dynata', 'Custom'] as ProviderType[]).map((p) => (
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Complete Redirect URL (optional)
+              </label>
+              <input
+                type="url"
+                value={dbBulkEditCompleteUrl}
+                onChange={(e) => setDbBulkEditCompleteUrl(e.target.value)}
+                placeholder="Leave blank to keep existing"
+                className="w-full px-3 py-2 font-mono text-xs border border-slate-200 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Notes Override (optional)
+              </label>
+              <textarea
+                rows={2}
+                value={dbBulkEditNotes}
+                onChange={(e) => setDbBulkEditNotes(e.target.value)}
+                placeholder="Leave blank to keep existing notes"
+                className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setDbBulkEditOpen(false)}
+                className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={dbBulkBusy}
+                onClick={async () => {
+                  const patch: {
+                    status?: DataSourceStatus;
+                    providerType?: ProviderType;
+                    redirectCompleteUrl?: string;
+                    notes?: string;
+                  } = {};
+                  if (dbBulkEditStatus !== 'skip') patch.status = dbBulkEditStatus;
+                  if (dbBulkEditProvider) patch.providerType = dbBulkEditProvider;
+                  if (dbBulkEditCompleteUrl.trim()) {
+                    patch.redirectCompleteUrl = dbBulkEditCompleteUrl.trim();
+                  }
+                  if (dbBulkEditNotes.trim()) patch.notes = dbBulkEditNotes.trim();
+                  if (Object.keys(patch).length === 0) {
+                    setDbBulkEditOpen(false);
+                    return;
+                  }
+                  setDbBulkBusy(true);
+                  try {
+                    await onBatchUpdateDataSources(Array.from(selectedDbSourceIds), patch);
+                    setDbBulkEditOpen(false);
+                    setSelectedDbSourceIds(new Set());
+                  } finally {
+                    setDbBulkBusy(false);
+                  }
+                }}
+                className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+              >
+                {dbBulkBusy ? 'Updating...' : `Apply to ${selectedDbSourceIds.size} Source(s)`}
+              </button>
+            </div>
           </div>
         </div>
       )}

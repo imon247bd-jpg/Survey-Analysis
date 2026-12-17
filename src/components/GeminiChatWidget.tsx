@@ -61,16 +61,26 @@ const ROLE_PRESETS = [
   { label: 'Data Analyst & Insights', prompt: 'You are a quantitative research data analyst. Help analyze survey responses, sentiment distribution, and completion rates.' },
 ];
 
-export function GeminiChatWidget({ onClose }: { onClose?: () => void }) {
+export function GeminiChatWidget({
+  onClose,
+  initialPrompt,
+  contextBanner,
+}: {
+  onClose?: () => void;
+  initialPrompt?: string;
+  contextBanner?: string;
+}) {
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 'msg_welcome',
       role: 'assistant',
-      text: 'Hello! I am your AI assistant. I can help you design surveys, configure FAUL.APP router modules across our 33+ connected providers, analyze telemetry, and troubleshoot webhook quotas. What would you like to explore today?',
+      text: contextBanner
+        ? `Ready to assist with ${contextBanner}. Ask me to inspect tokens, debug callback URLs, explain maintenance flags, or generate custom router templates.`
+        : 'Hello! I am your AI assistant. I can help you design surveys, configure FAUL.APP router modules across our 33+ connected providers, analyze telemetry, and troubleshoot webhook quotas. What would you like to explore today?',
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     },
   ]);
-  const [input, setInput] = useState('');
+  const [input, setInput] = useState(initialPrompt || '');
   const [selectedModel, setSelectedModel] = useState('gemini-4-hydrogen');
   const [selectedRole, setSelectedRole] = useState(ROLE_PRESETS[0].prompt);
   const [loading, setLoading] = useState(false);
@@ -254,6 +264,12 @@ export function GeminiChatWidget({ onClose }: { onClose?: () => void }) {
           </select>
         </div>
       </div>
+
+      {contextBanner && (
+        <div className="bg-indigo-50 border-b border-indigo-200 px-4 py-2 text-[11px] font-mono text-indigo-900 flex items-center justify-between gap-2 shrink-0">
+          <span className="truncate">Active Context: {contextBanner}</span>
+        </div>
+      )}
 
       {/* Messages Scrollable Thread */}
       <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 bg-slate-50/50">

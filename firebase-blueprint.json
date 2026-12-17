@@ -129,7 +129,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["active", "paused"]
+          "enum": ["active", "paused", "maintenance"]
         },
         "notes": {
           "type": "string",
@@ -370,6 +370,81 @@
         }
       },
       "required": ["id", "ownerId", "name", "url", "event", "active", "createdAt"]
+    },
+    "RouterKey": {
+      "title": "Router Integration Key Metadata",
+      "description": "SHA-256 hashed API key metadata, fingerprints, grace slots, and rotation audit logs synced across primary admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "targetName": { "type": "string", "maxLength": 160 },
+        "provider": { "type": "string", "maxLength": 80 },
+        "endpointUrl": { "type": "string", "maxLength": 500 },
+        "activeMask": { "type": "string", "maxLength": 80 },
+        "activeFingerprint": { "type": "string", "maxLength": 64 },
+        "activeHash": { "type": "string", "maxLength": 128 },
+        "activeCreatedAt": { "type": "string", "maxLength": 64 },
+        "graceActive": { "type": "boolean" },
+        "graceMask": { "type": "string", "maxLength": 80 },
+        "graceFingerprint": { "type": "string", "maxLength": 64 },
+        "graceHash": { "type": "string", "maxLength": 128 },
+        "graceExpiresAt": { "type": "string", "maxLength": 64 },
+        "rotatedAt": { "type": "string", "maxLength": 64 },
+        "rotatedBy": { "type": "string", "maxLength": 200 },
+        "rotationCount": { "type": "number" },
+        "history": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "targetId",
+        "targetName",
+        "provider",
+        "endpointUrl",
+        "activeMask",
+        "activeFingerprint",
+        "activeHash",
+        "activeCreatedAt",
+        "graceActive",
+        "rotatedAt",
+        "rotatedBy",
+        "rotationCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuthorizedDomain": {
+      "title": "Authorized Domain",
+      "description": "Allowlisted application and partner router origins synchronized across primary admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "domain": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "origin": { "type": "string", "minLength": 8, "maxLength": 260 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["app_runtime", "router_partner", "oauth_origin", "custom"] },
+        "status": { "type": "string", "enum": ["authorized", "revoked"] },
+        "addedBy": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "domain",
+        "origin",
+        "label",
+        "category",
+        "status",
+        "addedBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -408,6 +483,18 @@
         "$ref": "#/entities/Webhook"
       },
       "description": "Owner-scoped webhook notification endpoint configurations."
+    },
+    "/routerKeys/{keyId}": {
+      "schema": {
+        "$ref": "#/entities/RouterKey"
+      },
+      "description": "Hashed API key registry and rotation records synchronized across primary admins."
+    },
+    "/authorizedDomains/{domainId}": {
+      "schema": {
+        "$ref": "#/entities/AuthorizedDomain"
+      },
+      "description": "Authorized application and router origins synchronized across primary admins."
     }
   }
 }

@@ -7,8 +7,10 @@ import {
 } from '../types/survey';
 import {
   deleteTeamInvite,
+  isAdminEmail,
   listTeamInvites,
   PRIMARY_ADMIN_EMAIL,
+  SYNCED_ADMIN_EMAILS,
   upsertTeamInvite,
 } from '../lib/firestoreService';
 import { formatDateShort } from '../lib/urlRouter';
@@ -42,7 +44,7 @@ export function TeamRolesModal({
   onRoleUpdated,
 }: TeamRolesModalProps) {
   const isAdmin =
-    (currentUser.email || '').toLowerCase() === PRIMARY_ADMIN_EMAIL ||
+    isAdminEmail(currentUser.email) ||
     currentRole === 'admin';
 
   const [invites, setInvites] = useState<TeamInviteDoc[]>([]);
@@ -98,10 +100,10 @@ export function TeamRolesModal({
       setFeedback({ type: 'error', text: 'Enter a valid teammate email address.' });
       return;
     }
-    if (cleaned === PRIMARY_ADMIN_EMAIL) {
+    if (isAdminEmail(cleaned)) {
       setFeedback({
         type: 'error',
-        text: 'Primary administrator role is permanently bound to the owner account.',
+        text: 'Synced administrator roles are permanently bound to the owner accounts.',
       });
       return;
     }
@@ -238,7 +240,7 @@ export function TeamRolesModal({
             }`}
           >
             <Users className="w-3.5 h-3.5" />
-            <span>Team Directory ({invites.length + 1})</span>
+            <span>Team Directory ({invites.length + SYNCED_ADMIN_EMAILS.length})</span>
           </button>
           <button
             type="button"
@@ -388,27 +390,31 @@ export function TeamRolesModal({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {/* Pinned Primary Admin Row */}
-                    <tr className="bg-slate-50/50">
-                      <td className="py-3 px-4">
-                        <p className="font-mono font-semibold text-slate-900">{PRIMARY_ADMIN_EMAIL}</p>
-                        <p className="text-[11px] text-slate-500">Workspace Owner</p>
-                      </td>
-                      <td className="py-3 px-4 font-mono font-semibold text-slate-900">
-                        Primary Admin
-                      </td>
-                      <td className="py-3 px-4 text-slate-600">
-                        Full telemetry & role administration
-                      </td>
-                      <td className="py-3 px-4 font-mono text-slate-500 tabular-nums">
-                        Pinned
-                      </td>
-                      {isAdmin && (
-                        <td className="py-3 px-4 text-right text-[11px] text-slate-400">
-                          Protected
+                    {/* Pinned Synced Admin Rows */}
+                    {SYNCED_ADMIN_EMAILS.map((adminEmail, idx) => (
+                      <tr key={adminEmail} className="bg-slate-50/50">
+                        <td className="py-3 px-4">
+                          <p className="font-mono font-semibold text-slate-900">{adminEmail}</p>
+                          <p className="text-[11px] text-slate-500">
+                            {idx === 0 ? 'Synced Build Owner (Primary)' : 'Synced Build Owner'}
+                          </p>
                         </td>
-                      )}
-                    </tr>
+                        <td className="py-3 px-4 font-mono font-semibold text-slate-900">
+                          Synced Admin
+                        </td>
+                        <td className="py-3 px-4 text-slate-600">
+                          Full telemetry, cross-account Firestore & role administration
+                        </td>
+                        <td className="py-3 px-4 font-mono text-slate-500 tabular-nums">
+                          Pinned
+                        </td>
+                        {isAdmin && (
+                          <td className="py-3 px-4 text-right text-[11px] text-slate-400">
+                            Protected
+                          </td>
+                        )}
+                      </tr>
+                    ))}
 
                     {loading ? (
                       <tr>

@@ -14,21 +14,36 @@ import {
 import { CheckCircle2, X } from 'lucide-react';
 import { auth, googleProvider } from './lib/firebase';
 import {
-  PRIMARY_ADMIN_EMAIL,
+  SYNCED_ADMIN_EMAILS,
+  batchDeleteDataSources,
+  batchDeleteSurveyResponses,
+  batchDeleteSurveys,
+  batchDeleteWebhooks,
   batchImportProviderSurveys,
+  batchSaveAuthorizedDomains,
   batchSaveDataSources,
+  batchUpdateDataSources,
+  batchUpdateSurveys,
+  batchUpdateWebhooks,
   deleteDataSource,
   deleteSurvey,
   deleteSurveyResponse,
   deleteWebhook,
   ensureUserProfile,
+  isAdminEmail,
+  listAuthorizedDomains,
+  listRouterKeys,
   listUserDataSources,
   listUserSurveys,
   listWebhooks,
   loadStarterWorkspacePack,
   saveDataSource,
+  saveRouterKeyDoc,
   saveSurvey,
   saveWebhook,
+  subscribeUserDataSources,
+  subscribeUserSurveys,
+  subscribeWebhooks,
 } from './lib/firestoreService';
 import {
   ROLE_DEFINITIONS,
@@ -53,6 +68,7 @@ import { JumperStudioDashboard, type JumperStudioMode } from './components/Jumpe
 import { GlobalSearchBar } from './components/GlobalSearchBar';
 import { GeminiChatWidget } from './components/GeminiChatWidget';
 import { FaulAppConsole } from './components/FaulAppConsole';
+import { ExportConfigsModal } from './components/ExportConfigsModal';
 
 function AppWorkspace() {
   const [authReady, setAuthReady] = useState(false);
@@ -69,6 +85,7 @@ function AppWorkspace() {
   const [webhooks, setWebhooks] = useState<WebhookConfig[]>([]);
   const [showWebhooksModal, setShowWebhooksModal] = useState(false);
   const [showTeamRolesModal, setShowTeamRolesModal] = useState(false);
+  const [showExportConfigsModal, setShowExportConfigsModal] = useState(false);
   const [token, setToken] = useState<string | null>(null);
 
   const [editingSurvey, setEditingSurvey] = useState<SurveyDoc | null>(null);
@@ -88,51 +105,177 @@ function AppWorkspace() {
     return () => clearTimeout(timer);
   }, [toastMessage]);
 
-  const syncWebhooksToServer = useCallback(async (uid: string, list: WebhookConfig[]) => {
-    try {
-      await fetch('/api/webhooks/register-owner', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ownerId: uid,
-          webhooks: list.map((w) => ({
-            id: w.id,
-            name: w.name,
-            url: w.url,
-            event: w.event,
-            active: w.active,
-            rateLimitMaxPerMinute: w.rateLimitMaxPerMinute,
-            burstLimit: w.burstLimit,
-            dailyQuotaLimit: w.dailyQuotaLimit,
-          })),
-        }),
-      });
-    } catch {
-      // Non-blocking background sync
-    }
-  }, []);
+  const syncWebhooksToServer = useCallback(
+    async (uid: string, list: WebhookConfig[], sharedAdminGroup: boolean = false) => {
+      try {
+        await fetch('/api/webhooks/register-owner', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ownerId: uid,
+            sharedAdminGroup,
+            webhooks: list.map((w) => ({
+              id: w.id,
+              name: w.name,
+              url: w.url,
+              event: w.event,
+              active: w.active,
+              rateLimitMaxPerMinute: w.rateLimitMaxPerMinute,
+              burstLimit: w.burstLimit,
+              dailyQuotaLimit: w.dailyQuotaLimit,
+            })),
+          }),
+        });
+      } catch {
+        // Non-blocking background sync
+      }
+    },
+    []
+  );
 
-  const refreshWorkspace = useCallback(async (uid: string) => {
-    setLoadingWorkspace(true);
-    try {
-      const [loadedSurveys, loadedSources, loadedWh] = await Promise.all([
-        listUserSurveys(uid),
-        listUserDataSources(uid),
-        listWebhooks(uid),
-      ]);
-      setSurveys(loadedSurveys);
-      setDataSources(loadedSources);
-      setWebhooks(loadedWh);
-      void syncWebhooksToServer(uid, loadedWh);
-      setAnalyticsSurveyId((prev) =>
-        prev && loadedSurveys.some((s) => s.id === prev)
-          ? prev
-          : loadedSurveys[0]?.id || ''
-      );
-    } finally {
-      setLoadingWorkspace(false);
-    }
-  }, [syncWebhooksToServer]);
+  const syncAdminSecurityRegistries = useCallback(
+    async (uid: string, loadedSources: DataSourceDoc[]) => {
+      try {
+        const [persistedKeys, fsDomains, serverDomRes] = await Promise.all([
+          listRouterKeys(uid, true).catch(() => []),
+          listAuthorizedDomains(uid, true).catch(() => []),
+          fetch('/api/security/domains').then((r) => r.json()).catch(() => ({ domains: [] })),
+        ]);
+
+        const keysSyncRes = await fetch('/api/routers/keys/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ownerId: uid,
+            sharedAdminGroup: true,
+            persistedKeys,
+          }),
+        })
+          .then((r) => r.json())
+          .catch(() => null);
+
+        if (keysSyncRes && Array.isArray(keysSyncRes.keys)) {
+          const persistedTargets = new Set(persistedKeys.map((p) => p.targetId));
+          const missingKeys = keysSyncRes.keys.filter(
+            (k: { targetId: string; activeHash?: string }) =>
+              k.activeHash && !persistedTargets.has(k.targetId)
+          );
+          if (missingKeys.length > 0) {
+            await Promise.all(
+              missingKeys.slice(0, 40).map((k: Parameters<typeof saveRouterKeyDoc>[1]) =>
+                saveRouterKeyDoc(uid, k, true).catch(() => undefined)
+              )
+            );
+          }
+        }
+
+        const domainCandidates = new Map<
+          string,
+          {
+            domain: string;
+            origin: string;
+            label: string;
+            category: 'app_runtime' | 'router_partner' | 'oauth_origin' | 'custom';
+            status: 'authorized' | 'revoked';
+            addedBy: string;
+          }
+        >();
+
+        if (Array.isArray(serverDomRes?.domains)) {
+          for (const d of serverDomRes.domains) {
+            if (!d?.domain || !d?.origin) continue;
+            domainCandidates.set(String(d.domain).toLowerCase(), {
+              domain: String(d.domain).toLowerCase(),
+              origin: String(d.origin),
+              label: String(d.label || d.domain),
+              category:
+                d.category === 'app_runtime' ||
+                d.category === 'router_partner' ||
+                d.category === 'oauth_origin'
+                  ? d.category
+                  : 'custom',
+              status: d.status === 'revoked' ? 'revoked' : 'authorized',
+              addedBy: String(d.addedBy || SYNCED_ADMIN_EMAILS.join(' & ')),
+            });
+          }
+        }
+
+        for (const ds of loadedSources) {
+          if (!ds.baseUrl) continue;
+          try {
+            const u = new URL(ds.baseUrl);
+            const host = u.host.toLowerCase();
+            if (host && !domainCandidates.has(host)) {
+              domainCandidates.set(host, {
+                domain: host,
+                origin: `${u.protocol}//${u.host}`,
+                label: `${ds.name} (${ds.providerType})`,
+                category: 'router_partner',
+                status: 'authorized',
+                addedBy: SYNCED_ADMIN_EMAILS.join(' & '),
+              });
+            }
+          } catch {
+            // ignore invalid URL
+          }
+        }
+
+        for (const f of fsDomains) {
+          domainCandidates.set(f.domain.toLowerCase(), {
+            domain: f.domain.toLowerCase(),
+            origin: f.origin,
+            label: f.label,
+            category: f.category,
+            status: f.status,
+            addedBy: f.addedBy,
+          });
+        }
+
+        const mergedList = Array.from(domainCandidates.values());
+        if (mergedList.length > 0) {
+          await batchSaveAuthorizedDomains(uid, mergedList, fsDomains).catch(() => undefined);
+          await fetch('/api/security/domains/sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ domains: mergedList }),
+          }).catch(() => undefined);
+        }
+      } catch {
+        // Non-blocking background security sync
+      }
+    },
+    []
+  );
+
+  const refreshWorkspace = useCallback(
+    async (uid: string, sharedAdminFlag?: boolean) => {
+      const effectiveSharedAdmin =
+        sharedAdminFlag ?? (userRole === 'admin' || isAdminEmail(user?.email));
+      setLoadingWorkspace(true);
+      try {
+        const [loadedSurveys, loadedSources, loadedWh] = await Promise.all([
+          listUserSurveys(uid, 50, effectiveSharedAdmin),
+          listUserDataSources(uid, effectiveSharedAdmin),
+          listWebhooks(uid, effectiveSharedAdmin),
+        ]);
+        setSurveys(loadedSurveys);
+        setDataSources(loadedSources);
+        setWebhooks(loadedWh);
+        void syncWebhooksToServer(uid, loadedWh, effectiveSharedAdmin);
+        if (effectiveSharedAdmin) {
+          void syncAdminSecurityRegistries(uid, loadedSources);
+        }
+        setAnalyticsSurveyId((prev) =>
+          prev && loadedSurveys.some((s) => s.id === prev)
+            ? prev
+            : loadedSurveys[0]?.id || ''
+        );
+      } finally {
+        setLoadingWorkspace(false);
+      }
+    },
+    [syncWebhooksToServer, syncAdminSecurityRegistries, userRole, user?.email]
+  );
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
@@ -141,7 +284,8 @@ function AppWorkspace() {
       if (nextUser) {
         const profile = await ensureUserProfile(nextUser);
         setUserRole(profile.role);
-        await refreshWorkspace(nextUser.uid);
+        const sharedAdmin = profile.role === 'admin' || isAdminEmail(nextUser.email);
+        await refreshWorkspace(nextUser.uid, sharedAdmin);
       } else {
         setUserRole('regular_user');
         setSurveys([]);
@@ -151,6 +295,40 @@ function AppWorkspace() {
     });
     return unsubscribe;
   }, [refreshWorkspace]);
+
+  const currentUid = user?.uid || '';
+  const isAdmin =
+    userRole === 'admin' || isAdminEmail(user?.email);
+
+  // Real-time bounded Firestore sync across dual synced accounts
+  useEffect(() => {
+    if (!authReady || !currentUid) return;
+
+    const unsubSurveys = subscribeUserSurveys(currentUid, isAdmin, (nextSurveys) => {
+      setSurveys((prev) => {
+        const countMap = new Map(prev.map((s) => [s.id, s.responseCount ?? 0]));
+        return nextSurveys.map((s) => ({
+          ...s,
+          responseCount: countMap.get(s.id) ?? s.responseCount ?? 0,
+        }));
+      });
+    });
+
+    const unsubSources = subscribeUserDataSources(currentUid, isAdmin, (nextSources) => {
+      setDataSources(nextSources);
+    });
+
+    const unsubWebhooks = subscribeWebhooks(currentUid, isAdmin, (nextWebhooks) => {
+      setWebhooks(nextWebhooks);
+      void syncWebhooksToServer(currentUid, nextWebhooks, isAdmin);
+    });
+
+    return () => {
+      unsubSurveys();
+      unsubSources();
+      unsubWebhooks();
+    };
+  }, [authReady, currentUid, isAdmin, syncWebhooksToServer]);
 
   const handleSignIn = async () => {
     setAuthError(null);
@@ -194,7 +372,7 @@ function AppWorkspace() {
     setSeeding(true);
     try {
       const { surveyId } = await loadStarterWorkspacePack(user.uid);
-      await refreshWorkspace(user.uid);
+      await refreshWorkspace(user.uid, isAdmin);
       setAnalyticsSurveyId(surveyId);
       showToast('Sample survey, 3 data sources, and 18 responses loaded.');
     } finally {
@@ -216,8 +394,6 @@ function AppWorkspace() {
     return <AuthLanding onSignIn={handleSignIn} errorMessage={authError} />;
   }
 
-  const isAdmin =
-    userRole === 'admin' || (user.email || '').toLowerCase() === PRIMARY_ADMIN_EMAIL;
   const roleCapabilities = ROLE_DEFINITIONS[userRole] || ROLE_DEFINITIONS.regular_user;
 
   const sharedModalsAndToast = (
@@ -228,16 +404,79 @@ function AppWorkspace() {
           webhooks={webhooks}
           canEdit={roleCapabilities.canManageWebhooks}
           onSave={async (payload) => {
-            await saveWebhook(user.uid, payload);
-            await refreshWorkspace(user.uid);
+            const existing = payload.id ? webhooks.find((w) => w.id === payload.id) : undefined;
+            await saveWebhook(user.uid, {
+              ...payload,
+              ownerId: existing?.ownerId || user.uid,
+            });
+            await refreshWorkspace(user.uid, isAdmin);
             showToast('Webhook endpoint saved.');
           }}
           onDelete={async (id) => {
             await deleteWebhook(id);
-            await refreshWorkspace(user.uid);
+            await refreshWorkspace(user.uid, isAdmin);
             showToast('Webhook endpoint removed.');
           }}
+          onBatchUpdate={async (ids, patch) => {
+            const updatedCount = await batchUpdateWebhooks(ids, patch);
+            await refreshWorkspace(user.uid, isAdmin);
+            showToast(`Updated ${updatedCount} webhook endpoint(s).`);
+          }}
+          onBatchDelete={async (ids) => {
+            const deletedCount = await batchDeleteWebhooks(ids);
+            await refreshWorkspace(user.uid, isAdmin);
+            showToast(`Deleted ${deletedCount} webhook endpoint(s).`);
+          }}
           onClose={() => setShowWebhooksModal(false)}
+        />
+      )}
+
+      {showExportConfigsModal && (
+        <ExportConfigsModal
+          userEmail={user.email || ''}
+          dataSources={dataSources}
+          surveys={surveys}
+          webhooks={webhooks}
+          onRestoreImport={async (bundle) => {
+            const dsRes =
+              bundle.dataSources.length > 0
+                ? await batchSaveDataSources(user.uid, bundle.dataSources, dataSources)
+                : { createdCount: 0, skippedCount: 0, createdSources: [] };
+
+            const existingTitles = new Set(surveys.map((s) => s.title.trim().toLowerCase()));
+            let surveysCreated = 0;
+            for (const sv of bundle.surveys) {
+              if (existingTitles.has(sv.title.trim().toLowerCase())) {
+                continue;
+              }
+              await saveSurvey(user.uid, {
+                title: sv.title,
+                description: sv.description,
+                status: sv.status,
+                defaultSourceId: sv.defaultSourceId,
+                completionMessage: sv.completionMessage,
+                redirectUrl: sv.redirectUrl,
+                externalUrl: sv.externalUrl || '',
+                questions: sv.questions,
+                themeAccentColor: 'slate',
+                themeFont: 'sans',
+                logoUrl: '',
+              });
+              existingTitles.add(sv.title.trim().toLowerCase());
+              surveysCreated += 1;
+            }
+
+            await refreshWorkspace(user.uid, isAdmin);
+            showToast(
+              `Restored ${dsRes.createdCount} data source(s) and ${surveysCreated} survey(s).`
+            );
+            return {
+              sourcesCreated: dsRes.createdCount,
+              sourcesSkipped: dsRes.skippedCount,
+              surveysCreated,
+            };
+          }}
+          onClose={() => setShowExportConfigsModal(false)}
         />
       )}
 
@@ -249,7 +488,8 @@ function AppWorkspace() {
           onRoleUpdated={async () => {
             const profile = await ensureUserProfile(user);
             setUserRole(profile.role);
-            await refreshWorkspace(user.uid);
+            const sharedAdmin = profile.role === 'admin' || isAdminEmail(user.email);
+            await refreshWorkspace(user.uid, sharedAdmin);
             showToast('Workspace permissions updated.');
           }}
         />
@@ -291,9 +531,25 @@ function AppWorkspace() {
           }}
           onSaveDataSource={async (payload) => {
             await saveDataSource(user.uid, payload);
-            await refreshWorkspace(user.uid);
+            await refreshWorkspace(user.uid, isAdmin);
             showToast(`Saved "${payload.name}" to Data Sources.`);
           }}
+          onDeleteDataSource={async (sourceId) => {
+            await deleteDataSource(sourceId);
+            await refreshWorkspace(user.uid, isAdmin);
+            showToast('Custom jumper deleted.');
+          }}
+          onBatchUpdateDataSources={async (sourceIds, patch) => {
+            const count = await batchUpdateDataSources(sourceIds, patch, dataSources);
+            await refreshWorkspace(user.uid, isAdmin);
+            showToast(`Updated ${count} jumper(s).`);
+          }}
+          onBatchDeleteDataSources={async (sourceIds) => {
+            const count = await batchDeleteDataSources(sourceIds);
+            await refreshWorkspace(user.uid, isAdmin);
+            showToast(`Deleted ${count} jumper(s).`);
+          }}
+          onOpenExportConfigs={() => setShowExportConfigsModal(true)}
           onCopyLink={handleCopyLink}
           onOpenWebhooks={() => setShowWebhooksModal(true)}
           onOpenTeamRoles={() => setShowTeamRolesModal(true)}
@@ -340,6 +596,7 @@ function AppWorkspace() {
       onNewSurvey={handleNewSurvey}
       onOpenWebhooks={() => setShowWebhooksModal(true)}
       onOpenTeamRoles={() => setShowTeamRolesModal(true)}
+      onOpenExportConfigs={() => setShowExportConfigsModal(true)}
       onSignOut={handleSignOut}
       topSearchSlot={
         <GlobalSearchBar
@@ -365,7 +622,7 @@ function AppWorkspace() {
           onOpenJumperStudio={() => setActiveTab('jumper_studio')}
           onConnectRouterToDb={async (payload) => {
             await saveDataSource(user.uid, payload);
-            await refreshWorkspace(user.uid);
+            await refreshWorkspace(user.uid, isAdmin);
             showToast(`Connected "${payload.name}" to Data Sources.`);
           }}
           onCopyLink={handleCopyLink}
@@ -389,7 +646,7 @@ function AppWorkspace() {
           onCreateSurvey={handleNewSurvey}
           onSaveExternalSurvey={async (payload) => {
             const saved = await saveSurvey(user.uid, payload);
-            await refreshWorkspace(user.uid);
+            await refreshWorkspace(user.uid, isAdmin);
             showToast(`External survey "${saved.title}" added.`);
             return saved;
           }}
@@ -398,6 +655,7 @@ function AppWorkspace() {
             setJumperInitialTab('surveys');
             setActiveTab('jumpers');
           }}
+          onOpenExportConfigs={() => setShowExportConfigsModal(true)}
           onEditSurvey={(survey) => {
             setEditingSurvey(survey);
             setActiveTab('builder');
@@ -408,11 +666,21 @@ function AppWorkspace() {
           }}
           onDeleteSurvey={async (surveyId) => {
             await deleteSurvey(surveyId);
-            await refreshWorkspace(user.uid);
+            await refreshWorkspace(user.uid, isAdmin);
             showToast('Survey deleted.');
           }}
+          onBatchUpdateSurveys={async (surveyIds, patch) => {
+            const count = await batchUpdateSurveys(surveyIds, patch);
+            await refreshWorkspace(user.uid, isAdmin);
+            showToast(`Updated ${count} survey(s).`);
+          }}
+          onBatchDeleteSurveys={async (surveyIds) => {
+            const count = await batchDeleteSurveys(surveyIds);
+            await refreshWorkspace(user.uid, isAdmin);
+            showToast(`Deleted ${count} survey(s).`);
+          }}
           onCopyLink={handleCopyLink}
-          onRefreshWorkspace={() => refreshWorkspace(user.uid)}
+          onRefreshWorkspace={() => refreshWorkspace(user.uid, isAdmin)}
         />
       )}
 
@@ -422,8 +690,12 @@ function AppWorkspace() {
           initialSurvey={editingSurvey}
           dataSources={dataSources}
           onSave={async (payload) => {
-            const saved = await saveSurvey(user.uid, payload);
-            await refreshWorkspace(user.uid);
+            const existingOwnerId = editingSurvey?.ownerId;
+            const saved = await saveSurvey(user.uid, {
+              ...payload,
+              ownerId: existingOwnerId || user.uid,
+            });
+            await refreshWorkspace(user.uid, isAdmin);
             setEditingSurvey(saved);
             showToast(
               saved.status === 'published'
@@ -452,9 +724,10 @@ function AppWorkspace() {
             setJumperInitialTab('surveys');
             setActiveTab('jumpers');
           }}
+          onOpenExportConfigs={() => setShowExportConfigsModal(true)}
           onBatchImportSources={async (payloads) => {
             const res = await batchSaveDataSources(user.uid, payloads, dataSources);
-            await refreshWorkspace(user.uid);
+            await refreshWorkspace(user.uid, isAdmin);
             showToast(
               `Imported ${res.createdCount} router module(s)${
                 res.skippedCount > 0 ? ` (${res.skippedCount} duplicate skipped)` : ''
@@ -462,15 +735,29 @@ function AppWorkspace() {
             );
             return res;
           }}
+          onBatchUpdateSources={async (sourceIds, patch) => {
+            const count = await batchUpdateDataSources(sourceIds, patch, dataSources);
+            await refreshWorkspace(user.uid, isAdmin);
+            showToast(`Updated ${count} data source(s).`);
+          }}
+          onBatchDeleteSources={async (sourceIds) => {
+            const count = await batchDeleteDataSources(sourceIds);
+            await refreshWorkspace(user.uid, isAdmin);
+            showToast(`Deleted ${count} data source(s).`);
+          }}
           onSaveSource={async (payload) => {
-            const saved = await saveDataSource(user.uid, payload);
-            await refreshWorkspace(user.uid);
+            const existing = payload.id ? dataSources.find((d) => d.id === payload.id) : undefined;
+            const saved = await saveDataSource(user.uid, {
+              ...payload,
+              ownerId: existing?.ownerId || user.uid,
+            });
+            await refreshWorkspace(user.uid, isAdmin);
             showToast('Data source module saved.');
             return saved;
           }}
           onDeleteSource={async (sourceId) => {
             await deleteDataSource(sourceId);
-            await refreshWorkspace(user.uid);
+            await refreshWorkspace(user.uid, isAdmin);
             showToast('Data source removed.');
           }}
           onCopyLink={handleCopyLink}
@@ -487,7 +774,7 @@ function AppWorkspace() {
           initialRouterId={studioInitialRouterId}
           onSaveDataSource={async (payload) => {
             await saveDataSource(user.uid, payload);
-            await refreshWorkspace(user.uid);
+            await refreshWorkspace(user.uid, isAdmin);
             showToast(`Saved "${payload.name}" to Data Sources.`);
           }}
           onCopyLink={handleCopyLink}
@@ -513,12 +800,12 @@ function AppWorkspace() {
           }}
           onImportToDatabase={async (payload) => {
             await saveDataSource(user.uid, payload);
-            await refreshWorkspace(user.uid);
+            await refreshWorkspace(user.uid, isAdmin);
             showToast(`Connected "${payload.name}" in your Data Sources!`);
           }}
           onBatchImportToDatabase={async (payloads) => {
             const res = await batchSaveDataSources(user.uid, payloads, dataSources);
-            await refreshWorkspace(user.uid);
+            await refreshWorkspace(user.uid, isAdmin);
             showToast(
               `Connected ${res.createdCount} router module(s) into your database${
                 res.skippedCount > 0 ? ` (${res.skippedCount} already present)` : ''
@@ -531,7 +818,7 @@ function AppWorkspace() {
               existingSources: dataSources,
               isAdmin,
             });
-            await refreshWorkspace(user.uid);
+            await refreshWorkspace(user.uid, isAdmin);
             if (res.importedSurveyIds[0]) {
               setAnalyticsSurveyId(res.importedSurveyIds[0]);
             }
@@ -539,6 +826,26 @@ function AppWorkspace() {
               `Imported ${res.importedSurveysCount} survey(s) & ${res.createdSourcesCount} linked router(s)!`
             );
             return res;
+          }}
+          onBatchUpdateDataSources={async (sourceIds, patch) => {
+            const count = await batchUpdateDataSources(sourceIds, patch, dataSources);
+            await refreshWorkspace(user.uid, isAdmin);
+            showToast(`Updated ${count} data source(s).`);
+          }}
+          onBatchDeleteDataSources={async (sourceIds) => {
+            const count = await batchDeleteDataSources(sourceIds);
+            await refreshWorkspace(user.uid, isAdmin);
+            showToast(`Deleted ${count} data source(s).`);
+          }}
+          onBatchUpdateSurveys={async (surveyIds, patch) => {
+            const count = await batchUpdateSurveys(surveyIds, patch);
+            await refreshWorkspace(user.uid, isAdmin);
+            showToast(`Updated ${count} survey(s).`);
+          }}
+          onBatchDeleteSurveys={async (surveyIds) => {
+            const count = await batchDeleteSurveys(surveyIds);
+            await refreshWorkspace(user.uid, isAdmin);
+            showToast(`Deleted ${count} survey(s).`);
           }}
           onCopyLink={handleCopyLink}
           onOpenSurvey={(surveyId) => {
@@ -548,7 +855,7 @@ function AppWorkspace() {
               setActiveTab('builder');
             }
           }}
-          onRefreshWorkspace={() => refreshWorkspace(user.uid)}
+          onRefreshWorkspace={() => refreshWorkspace(user.uid, isAdmin)}
         />
       )}
 
@@ -562,8 +869,13 @@ function AppWorkspace() {
           onSelectSurvey={setAnalyticsSurveyId}
           onDeleteResponse={async (surveyId, responseId) => {
             await deleteSurveyResponse(surveyId, responseId);
-            await refreshWorkspace(user.uid);
+            await refreshWorkspace(user.uid, isAdmin);
             showToast('Response record deleted.');
+          }}
+          onBatchDeleteResponses={async (surveyId, responseIds) => {
+            const count = await batchDeleteSurveyResponses(surveyId, responseIds);
+            await refreshWorkspace(user.uid, isAdmin);
+            showToast(`Deleted ${count} response record(s).`);
           }}
           onOpenSurveys={() => setActiveTab('surveys')}
         />

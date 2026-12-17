@@ -7,6 +7,7 @@ import {
   ArrowLeft,
   Bell,
   BookOpen,
+  Bot,
   Box,
   Carrot,
   Check,
@@ -39,6 +40,7 @@ import {
   Mic,
   Microscope,
   Network,
+  Pencil,
   Plus,
   Radio,
   RefreshCw,
@@ -76,12 +78,28 @@ import {
   type FaulSubModuleSpec,
 } from '../data/faulModulesData';
 import {
+  buildCustomModuleSpec,
+  extractCustomFaulModules,
+  fromDataSourceToCustomModuleMeta,
+  toDataSourceInputFromFaulModule,
+  type CustomJumperFormInput,
+} from '../lib/faulCustomModules';
+import {
+  buildWorkspaceConfigBundle,
+  downloadJsonBundle,
+  exportCatalogToCsvTables,
+} from '../lib/configExporter';
+import {
   applyRespondentMacroToUrl,
   RESPONDENT_MACRO_PRESETS,
   triggerCsvDownload,
 } from '../lib/urlRouter';
+import { BulkActionBar } from './BulkActionBar';
+import { GeminiChatWidget } from './GeminiChatWidget';
 
 interface ImportSourcePayload {
+  id?: string;
+  ownerId?: string;
   name: string;
   providerType: ProviderType;
   baseUrl: string;
@@ -149,6 +167,17 @@ interface FaulAppConsoleProps {
     jumperSubTab?: 'all' | 'surveys' | 'endpoints' | 'routers' | 'bulk_dispatch'
   ) => void;
   onSaveDataSource: (payload: ImportSourcePayload) => Promise<void>;
+  onDeleteDataSource?: (sourceId: string) => Promise<void>;
+  onBatchUpdateDataSources?: (
+    sourceIds: string[],
+    patch: {
+      status?: DataSourceStatus;
+      providerType?: ProviderType;
+      customFaulStatus?: 'operational' | 'maintenance';
+    }
+  ) => Promise<void>;
+  onBatchDeleteDataSources?: (sourceIds: string[]) => Promise<void>;
+  onOpenExportConfigs?: () => void;
   onCopyLink: (url: string) => void;
   onOpenWebhooks: () => void;
   onOpenTeamRoles: () => void;
@@ -239,6 +268,10 @@ export function FaulAppConsole({
   userDataSources,
   onSwitchWorkspaceTab,
   onSaveDataSource,
+  onDeleteDataSource,
+  onBatchUpdateDataSources,
+  onBatchDeleteDataSources,
+  onOpenExportConfigs,
   onCopyLink,
   onOpenWebhooks,
   onOpenTeamRoles,
@@ -272,7 +305,74 @@ export function FaulAppConsole({
   );
 
   const [selectedRouter, setSelectedRouter] = useState<BaulRouterItem>(defaultCint);
-  const routerSubModules = useMemo(() => getModulesForRouter(selectedRouter), [selectedRouter]);
+
+  // Hydrate synced custom jumpers / module overrides stored in Firestore dataSources
+  const customModulesByRouter = useMemo(
+    () => extractCustomFaulModules(userDataSources),
+    [userDataSources]
+  );
+  const allCustomModuleDocs = useMemo(
+    () => userDataSources.filter((ds) => Boolean(fromDataSourceToCustomModuleMeta(ds))),
+    [userDataSources]
+  );
+
+  // Persisted per-module maintenance overrides (built-in + custom) while preserving full editability & testing
+  const [moduleStatusOverrides, setModuleStatusOverrides] = useState<
+    Record<string, 'operational' | 'maintenance'>
+  >(() => {
+    try {
+      const raw = localStorage.getItem('faul_module_status_overrides_v1');
+      return raw ? (JSON.parse(raw) as Record<string, 'operational' | 'maintenance'>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [gridMaintFilterOnly, setGridMaintFilterOnly] = useState(false);
+
+  const toggleSubModuleMaintenance = (mod: FaulSubModuleSpec) => {
+    const nextStatus: 'operational' | 'maintenance' =
+      mod.status === 'maintenance' ? 'operational' : 'maintenance';
+    setModuleStatusOverrides((prev) => {
+      const updated = { ...prev, [mod.id]: nextStatus };
+      try {
+        localStorage.setItem('faul_module_status_overrides_v1', JSON.stringify(updated));
+      } catch {
+        // ignore storage quota errors
+      }
+      return updated;
+    });
+    if (mod.sourceDocId && onBatchUpdateDataSources) {
+      void onBatchUpdateDataSources([mod.sourceDocId], {
+        status: nextStatus === 'maintenance' ? 'maintenance' : 'active',
+        customFaulStatus: nextStatus,
+      });
+    }
+  };
+
+  const routerSubModules = useMemo(() => {
+    const builtIn = getModulesForRouter(selectedRouter);
+    const customList = customModulesByRouter.get(selectedRouter.id) || [];
+    const customSpecs = customList.map((meta) => buildCustomModuleSpec(meta, selectedRouter));
+    return [...builtIn, ...customSpecs].map((m) => ({
+      ...m,
+      status: moduleStatusOverrides[m.id] || m.status,
+    }));
+  }, [selectedRouter, customModulesByRouter, moduleStatusOverrides]);
+
+  const routerMaintenanceCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const r of visibleRouters) {
+      const builtIn = getModulesForRouter(r);
+      const customList = customModulesByRouter.get(r.id) || [];
+      const allMods = [
+        ...builtIn.map((m) => moduleStatusOverrides[m.id] || m.status),
+        ...customList.map((c) => moduleStatusOverrides[`custom_${c.sourceDoc.id}`] || c.status),
+      ];
+      const count = allMods.filter((st) => st === 'maintenance').length;
+      if (count > 0) map.set(r.id, count);
+    }
+    return map;
+  }, [visibleRouters, customModulesByRouter, moduleStatusOverrides]);
 
   const [selectedModuleId, setSelectedModuleId] = useState<string>(() => {
     const cintSpecs = getModulesForRouter(defaultCint);
@@ -282,6 +382,42 @@ export function FaulAppConsole({
   const activeModule: FaulSubModuleSpec = useMemo(() => {
     return routerSubModules.find((m) => m.id === selectedModuleId) || routerSubModules[0];
   }, [routerSubModules, selectedModuleId]);
+
+  // Collapsible View Modules switcher, Custom Jumper modal, Assistant drawer, and bulk selections
+  const [showModuleChips, setShowModuleChips] = useState(true);
+  const [moduleChipFilter, setModuleChipFilter] = useState('');
+  const [showCustomManager, setShowCustomManager] = useState(false);
+  const [selectedCustomIds, setSelectedCustomIds] = useState<string[]>([]);
+  const [selectedHistoryIds, setSelectedHistoryIds] = useState<string[]>([]);
+  const [showAssistantDrawer, setShowAssistantDrawer] = useState(false);
+
+  const makeDefaultJumperForm = (router: BaulRouterItem): CustomJumperFormInput => ({
+    routerId: router.id,
+    routerLabel: cleanLabel(router, isAdmin),
+    providerType: mapProviderType(router.provider),
+    moduleName: '',
+    group: 'generators',
+    status: 'operational',
+    primaryFieldKey: router.inputs[0]?.param || 'psid',
+    trackedParams: router.inputs.map((i) => i.param).slice(0, 6),
+    regexPattern: '',
+    baseUrl: router.baseUrl,
+    redirectCompleteUrl:
+      router.outputs[0]?.urlTemplate || `${router.baseUrl}?status=complete&psid={psid}`,
+    redirectTerminateUrl:
+      router.outputs[1]?.urlTemplate || `${router.baseUrl}?status=terminate&psid={psid}`,
+    redirectQuotafullUrl:
+      router.outputs[2]?.urlTemplate || `${router.baseUrl}?status=quotafull&psid={psid}`,
+    callbackUrl: `${router.baseUrl}?status=security&psid={psid}`,
+    notes: '',
+  });
+
+  const [showAddJumperModal, setShowAddJumperModal] = useState(false);
+  const [jumperForm, setJumperForm] = useState<CustomJumperFormInput>(() =>
+    makeDefaultJumperForm(defaultCint)
+  );
+  const [savingCustomJumper, setSavingCustomJumper] = useState(false);
+  const [customModalError, setCustomModalError] = useState<string | null>(null);
 
   const [recentRouterId, setRecentRouterId] = useState<string>(() => {
     try {
@@ -765,8 +901,10 @@ export function FaulAppConsole({
         redirectTerminateUrl: exitUrls.terminate,
         redirectQuotafullUrl: exitUrls.quotafull,
         callbackUrl: exitUrls.complete,
-        status: 'active',
-        notes: `Saved from FAUL.APP (${routerTitle} / ${activeModule.name})`,
+        status: activeModule.status === 'maintenance' ? 'maintenance' : 'active',
+        notes: `Saved from FAUL.APP (${routerTitle} / ${activeModule.name})${
+          activeModule.status === 'maintenance' ? ' [MAINTENANCE]' : ''
+        }`,
       });
       setSavedNotice(`Saved "${routerTitle} · ${activeModule.name}" to Data Sources.`);
       setTimeout(() => setSavedNotice(null), 3500);
@@ -837,8 +975,11 @@ export function FaulAppConsole({
       if (gridFilterMode === 'pinned' && !pinnedRouterIds.includes(r.id)) {
         return false;
       }
+      if (gridMaintFilterOnly && !routerMaintenanceCounts.has(r.id)) {
+        return false;
+      }
       if (!q) {
-        if (!showExtendedGrid && gridFilterMode === 'all' && CORE_EXTENDED_IDS.has(r.id)) {
+        if (!showExtendedGrid && !gridMaintFilterOnly && gridFilterMode === 'all' && CORE_EXTENDED_IDS.has(r.id)) {
           return false;
         }
         return true;
@@ -848,21 +989,107 @@ export function FaulAppConsole({
       ).join(' ')}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [visibleRouters, moduleGridSearch, showExtendedGrid, gridFilterMode, pinnedRouterIds]);
+  }, [visibleRouters, moduleGridSearch, showExtendedGrid, gridFilterMode, pinnedRouterIds, gridMaintFilterOnly, routerMaintenanceCounts]);
 
   const userHandle = useMemo(() => {
     const raw = user.displayName || user.email?.split('@')[0] || 'RESEARCHER';
     return raw.toUpperCase().slice(0, 14);
   }, [user]);
 
+  const openNewJumperModal = () => {
+    setCustomModalError(null);
+    setJumperForm(makeDefaultJumperForm(selectedRouter));
+    setShowAddJumperModal(true);
+  };
+
+  const openEditJumperModal = (ds: DataSourceDoc) => {
+    const meta = fromDataSourceToCustomModuleMeta(ds);
+    const targetRouter =
+      visibleRouters.find((r) => r.id === meta?.routerId) || selectedRouter;
+    setCustomModalError(null);
+    setJumperForm({
+      id: ds.id,
+      ownerId: ds.ownerId,
+      routerId: targetRouter.id,
+      routerLabel: cleanLabel(targetRouter, isAdmin),
+      providerType: ds.providerType,
+      moduleName: meta?.moduleName || ds.name,
+      group: meta?.group || 'generators',
+      status: meta?.status || (ds.status === 'paused' ? 'maintenance' : 'operational'),
+      primaryFieldKey: meta?.primaryFieldKey || ds.trackedParams[0] || 'psid',
+      trackedParams: ds.trackedParams || ['psid'],
+      regexPattern: meta?.regexPattern || '',
+      cryptoAlgorithm: meta?.cryptoAlgorithm,
+      signatureFieldKey: meta?.signatureFieldKey,
+      baseUrl: ds.baseUrl,
+      redirectCompleteUrl: ds.redirectCompleteUrl,
+      redirectTerminateUrl: ds.redirectTerminateUrl,
+      redirectQuotafullUrl: ds.redirectQuotafullUrl,
+      callbackUrl: ds.callbackUrl,
+      notes: ds.notes,
+    });
+    setShowAddJumperModal(true);
+  };
+
+  const handleSaveCustomJumper = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCustomModalError(null);
+    if (!jumperForm.moduleName.trim()) {
+      setCustomModalError('Module name is required.');
+      return;
+    }
+    if (!jumperForm.baseUrl.trim()) {
+      setCustomModalError('Base URL is required.');
+      return;
+    }
+    setSavingCustomJumper(true);
+    try {
+      const targetRouter =
+        visibleRouters.find((r) => r.id === jumperForm.routerId) || selectedRouter;
+      const payload = toDataSourceInputFromFaulModule({
+        ...jumperForm,
+        routerLabel: cleanLabel(targetRouter, isAdmin),
+        providerType: mapProviderType(targetRouter.provider),
+      });
+      await onSaveDataSource(payload);
+      setShowAddJumperModal(false);
+      setSavedNotice(`Saved custom jumper "${jumperForm.moduleName.trim()}" to synced Firestore.`);
+      setTimeout(() => setSavedNotice(null), 3500);
+    } catch (err) {
+      setCustomModalError(
+        err instanceof Error ? err.message : 'Unable to save custom jumper.'
+      );
+    } finally {
+      setSavingCustomJumper(false);
+    }
+  };
+
   const coreSubModules = useMemo(
-    () => routerSubModules.filter((m) => m.group === 'core'),
+    () => routerSubModules.filter((m) => m.group === 'core' && !m.isCustom),
     [routerSubModules]
   );
   const generatorSubModules = useMemo(
-    () => routerSubModules.filter((m) => m.group === 'generators'),
+    () => routerSubModules.filter((m) => m.group === 'generators' && !m.isCustom),
     [routerSubModules]
   );
+  const customSubModulesForRouter = useMemo(
+    () => routerSubModules.filter((m) => m.isCustom),
+    [routerSubModules]
+  );
+  const maintenanceCount = useMemo(
+    () => routerSubModules.filter((m) => m.status === 'maintenance').length,
+    [routerSubModules]
+  );
+  const filteredChipModules = useMemo(() => {
+    const q = moduleChipFilter.trim().toLowerCase();
+    if (!q) return routerSubModules;
+    return routerSubModules.filter(
+      (m) =>
+        m.name.toLowerCase().includes(q) ||
+        m.primaryFieldKey.toLowerCase().includes(q) ||
+        (m.status === 'maintenance' && 'maintenance'.includes(q))
+    );
+  }, [routerSubModules, moduleChipFilter]);
 
   const isConnectedInDb = userDataSources.some(
     (ds) =>
@@ -921,6 +1148,28 @@ export function FaulAppConsole({
 
         {/* Right Header Controls */}
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={openNewJumperModal}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/30 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            title="Create custom jumper module synced to Firestore"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">+ ADD JUMPER</span>
+          </button>
+
+          {onOpenExportConfigs && (
+            <button
+              type="button"
+              onClick={onOpenExportConfigs}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900/90 border border-slate-800 text-slate-300 hover:text-white hover:border-slate-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Export JSON & CSV Configs"
+            >
+              <Download className="w-3.5 h-3.5 text-violet-400" />
+              <span className="hidden lg:inline">Export Configs</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setActiveModal('history')}
@@ -1117,6 +1366,18 @@ export function FaulAppConsole({
                 </button>
                 <button
                   type="button"
+                  onClick={() => setGridMaintFilterOnly((p) => !p)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
+                    gridMaintFilterOnly
+                      ? 'bg-amber-500/20 border-amber-500/50 text-amber-200'
+                      : 'bg-[#101626] border-slate-800 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Maintenance ({routerMaintenanceCounts.size})</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setShowExtendedGrid((p) => !p)}
                   className="px-3 py-1.5 text-xs font-medium rounded-lg bg-[#101626] border border-slate-800 text-slate-300 hover:text-white hover:border-slate-700 transition-colors cursor-pointer"
                 >
@@ -1157,6 +1418,7 @@ export function FaulAppConsole({
                   const label = cleanLabel(router, isAdmin);
                   const isRecent = router.id === (recentRouterId || 'baul_spectrum');
                   const isPinned = pinnedRouterIds.includes(router.id);
+                  const maintCount = routerMaintenanceCounts.get(router.id) || 0;
                   const modes =
                     router.moduleModes && router.moduleModes.length > 0
                       ? router.moduleModes
@@ -1174,7 +1436,11 @@ export function FaulAppConsole({
                           selectRouterAndModule(router);
                         }
                       }}
-                      className="relative group rounded-xl bg-[#0b1123] border border-slate-800/90 hover:border-violet-500/50 hover:bg-[#0f1730] p-3.5 transition-all cursor-pointer flex flex-col justify-between gap-3"
+                      className={`relative group rounded-xl border p-3.5 transition-all cursor-pointer flex flex-col justify-between gap-3 ${
+                        maintCount > 0
+                          ? 'bg-[#12101c] border-amber-500/45 hover:border-amber-400 hover:bg-[#191527]'
+                          : 'bg-[#0b1123] border-slate-800/90 hover:border-violet-500/50 hover:bg-[#0f1730]'
+                      }`}
                     >
                       {isRecent && (
                         <span className="absolute -top-2 right-8 px-2 py-0.5 rounded-full bg-violet-600 text-white text-[9px] font-bold tracking-wider uppercase shadow">
@@ -1207,9 +1473,20 @@ export function FaulAppConsole({
                             <Icon className={`w-4 h-4 ${visual.iconColor}`} />
                           </div>
                           <div className="min-w-0">
-                            <h2 className="font-display text-xs font-bold text-slate-100 uppercase truncate">
-                              {label}
-                            </h2>
+                            <div className="flex items-center gap-1.5">
+                              <h2 className="font-display text-xs font-bold text-slate-100 uppercase truncate">
+                                {label}
+                              </h2>
+                              {maintCount > 0 && (
+                                <span
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[9px] font-mono shrink-0"
+                                  title={`${maintCount} sub-module(s) in maintenance (editable & testable)`}
+                                >
+                                  <AlertTriangle className="w-2.5 h-2.5" />
+                                  {maintCount}
+                                </span>
+                              )}
+                            </div>
                             <div className="flex flex-wrap items-center gap-1 mt-1.5">
                               {modes.map((mode) => (
                                 <button
@@ -1332,13 +1609,18 @@ export function FaulAppConsole({
                           key={mod.id}
                           type="button"
                           onClick={() => handleSelectModuleSpec(mod)}
-                          className={`w-full px-4 py-2 text-left text-xs transition-colors cursor-pointer ${
+                          className={`w-full px-4 py-2 text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                             isActive
                               ? 'bg-gradient-to-r from-rose-950/80 to-transparent text-white font-semibold border-l-2 border-emerald-400'
                               : 'text-slate-200 hover:bg-white/5'
                           }`}
                         >
-                          {mod.name}
+                          <span className="truncate">{mod.name}</span>
+                          {mod.status === 'maintenance' && (
+                            <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[9px] font-mono uppercase shrink-0">
+                              Maint
+                            </span>
+                          )}
                         </button>
                       );
                     })}
@@ -1355,14 +1637,51 @@ export function FaulAppConsole({
                               key={mod.id}
                               type="button"
                               onClick={() => handleSelectModuleSpec(mod)}
-                              className={`w-full px-4 py-2 text-left text-xs flex items-center gap-2 transition-colors cursor-pointer ${
+                              className={`w-full px-4 py-2 text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                                 isActive
                                   ? 'bg-gradient-to-r from-rose-950/80 to-transparent text-white font-semibold'
                                   : 'text-slate-200 hover:bg-white/5'
                               }`}
                             >
-                              {isActive && <Wand2 className="w-3 h-3 text-sky-400 shrink-0" />}
+                              <span className="flex items-center gap-2 min-w-0">
+                                {isActive && <Wand2 className="w-3 h-3 text-sky-400 shrink-0" />}
+                                <span className="truncate">{mod.name}</span>
+                              </span>
+                              {mod.status === 'maintenance' && (
+                                <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[9px] font-mono uppercase shrink-0">
+                                  Maint
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </>
+                    )}
+
+                    {customSubModulesForRouter.length > 0 && (
+                      <>
+                        <div className="px-4 py-1.5 mt-1 text-[10px] font-mono font-bold tracking-widest text-violet-300 uppercase border-t border-slate-800/80">
+                          --CUSTOM JUMPERS--
+                        </div>
+                        {customSubModulesForRouter.map((mod) => {
+                          const isActive = mod.id === activeModule.id;
+                          return (
+                            <button
+                              key={mod.id}
+                              type="button"
+                              onClick={() => handleSelectModuleSpec(mod)}
+                              className={`w-full px-4 py-2 text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                                isActive
+                                  ? 'bg-gradient-to-r from-violet-950/80 to-transparent text-white font-semibold'
+                                  : 'text-slate-200 hover:bg-white/5'
+                              }`}
+                            >
                               <span className="truncate">{mod.name}</span>
+                              {mod.status === 'maintenance' && (
+                                <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[9px] font-mono uppercase shrink-0">
+                                  Maint
+                                </span>
+                              )}
                             </button>
                           );
                         })}
@@ -1374,6 +1693,31 @@ export function FaulAppConsole({
 
               {/* Right Quick Actions */}
               <div className="ml-auto flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowModuleChips((p) => !p)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                    showModuleChips
+                      ? 'bg-violet-500/20 border-violet-500/40 text-violet-200'
+                      : 'bg-[#0d1426] border-slate-800 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5 text-violet-400" />
+                  <span>View Modules ({routerSubModules.length})</span>
+                  {maintenanceCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[10px] font-mono tabular-nums">
+                      {maintenanceCount} Maint
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAssistantDrawer(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-500/15 border border-indigo-500/35 hover:bg-indigo-500/25 text-xs font-medium text-indigo-200 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Bot className="w-3.5 h-3.5 text-indigo-300" />
+                  <span>Assistant</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => togglePinRouter(selectedRouter.id)}
@@ -1400,7 +1744,7 @@ export function FaulAppConsole({
                   type="button"
                   disabled={savingToDb}
                   onClick={handleSaveModuleToSources}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/25 text-xs font-medium text-emerald-200 cursor-pointer disabled:opacity-50 transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/25 text-xs font-medium text-emerald-200 cursor-pointer disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
                 >
                   <Database className="w-3.5 h-3.5" />
                   <span>
@@ -1413,6 +1757,269 @@ export function FaulAppConsole({
                 </button>
               </div>
             </div>
+
+            {/* COLLAPSIBLE VIEW MODULES CHIP SWITCHER + MAINTENANCE FLAGS */}
+            {showModuleChips && (
+              <section className="rounded-2xl bg-[#091020]/90 border border-slate-800 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-[10px] font-bold uppercase tracking-widest text-slate-400">
+                      VIEW MODULES · {routerTitle}
+                    </span>
+                    <span className="text-[11px] text-slate-500 tabular-nums">
+                      {routerSubModules.length} total ({customSubModulesForRouter.length} custom)
+                    </span>
+                    {maintenanceCount > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/15 border border-rose-500/35 text-[10px] font-mono text-rose-300">
+                        <AlertTriangle className="w-3 h-3" />
+                        <span>{maintenanceCount} flagged Maintenance (still editable &amp; testable)</span>
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {routerSubModules.length > 8 && (
+                      <input
+                        type="search"
+                        value={moduleChipFilter}
+                        onChange={(e) => setModuleChipFilter(e.target.value)}
+                        placeholder="Filter chips (e.g. K14, Maint)..."
+                        className="px-2.5 py-1 rounded-lg bg-[#050914] border border-slate-800 text-[11px] text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-violet-500/60"
+                      />
+                    )}
+                    {allCustomModuleDocs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowCustomManager((p) => !p)}
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                          showCustomManager
+                            ? 'bg-violet-600/25 border-violet-500/50 text-violet-100'
+                            : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        Manage Custom ({allCustomModuleDocs.length})
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={openNewJumperModal}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/25 text-[11px] font-semibold text-emerald-200 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Add Jumper</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto pr-1">
+                  {filteredChipModules.map((mod) => {
+                    const isActive = mod.id === activeModule.id;
+                    const isMaint = mod.status === 'maintenance';
+                    const sourceDoc = mod.sourceDocId
+                      ? userDataSources.find((d) => d.id === mod.sourceDocId)
+                      : undefined;
+                    return (
+                      <div
+                        key={mod.id}
+                        className={`inline-flex items-center rounded-lg border text-[11px] transition-all ${
+                          isActive
+                            ? 'bg-violet-600/25 border-violet-400 text-white font-semibold shadow-sm'
+                            : isMaint
+                            ? 'bg-rose-950/35 border-rose-500/40 text-rose-100 hover:border-rose-400/70'
+                            : 'bg-[#0c1428] border-slate-800 text-slate-300 hover:border-slate-600 hover:text-white'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleSelectModuleSpec(mod)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 cursor-pointer"
+                        >
+                          <span>{mod.name}</span>
+                          {mod.isCustom && (
+                            <span className="px-1 py-0.2 rounded bg-violet-500/25 text-violet-200 text-[9px] font-mono">
+                              CUSTOM
+                            </span>
+                          )}
+                          {isMaint && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-rose-500/25 border border-rose-500/40 text-rose-200 text-[9px] font-mono">
+                              <AlertTriangle className="w-2.5 h-2.5" />
+                              Maintenance
+                            </span>
+                          )}
+                        </button>
+                        {sourceDoc && (
+                          <button
+                            type="button"
+                            onClick={() => openEditJumperModal(sourceDoc)}
+                            className="pr-2 pl-1 py-1 text-slate-400 hover:text-white border-l border-slate-700/70 cursor-pointer"
+                            title={`Edit ${mod.name}`}
+                            aria-label={`Edit ${mod.name}`}
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Synced Custom Jumpers Bulk Manager */}
+                {showCustomManager && allCustomModuleDocs.length > 0 && (
+                  <div className="pt-3 border-t border-slate-800 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-[11px] font-medium text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={
+                            allCustomModuleDocs.length > 0 &&
+                            allCustomModuleDocs.every((d) => selectedCustomIds.includes(d.id))
+                          }
+                          onChange={(e) =>
+                            setSelectedCustomIds(
+                              e.target.checked ? allCustomModuleDocs.map((d) => d.id) : []
+                            )
+                          }
+                          className="rounded border-slate-700 bg-slate-900"
+                        />
+                        <span>Select All Synced Custom Jumpers ({allCustomModuleDocs.length})</span>
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                      {allCustomModuleDocs.map((ds) => {
+                        const meta = fromDataSourceToCustomModuleMeta(ds);
+                        const checked = selectedCustomIds.includes(ds.id);
+                        return (
+                          <div
+                            key={ds.id}
+                            className={`rounded-xl border p-2.5 flex items-center justify-between gap-2 ${
+                              checked
+                                ? 'bg-violet-500/15 border-violet-500/50'
+                                : 'bg-[#070d1c] border-slate-800'
+                            }`}
+                          >
+                            <label className="flex items-center gap-2.5 min-w-0 cursor-pointer flex-1">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) =>
+                                  setSelectedCustomIds((prev) =>
+                                    e.target.checked
+                                      ? [...prev, ds.id]
+                                      : prev.filter((x) => x !== ds.id)
+                                  )
+                                }
+                                className="rounded border-slate-700 bg-slate-900 shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold text-white truncate flex items-center gap-1.5">
+                                  <span>{meta?.moduleName || ds.name}</span>
+                                  {meta?.status === 'maintenance' && (
+                                    <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[9px] font-mono">
+                                      Maintenance
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10px] font-mono text-slate-400 truncate">
+                                  {meta?.routerId} · key={meta?.primaryFieldKey}
+                                </div>
+                              </div>
+                            </label>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => openEditJumperModal(ds)}
+                                className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                                title="Edit custom jumper"
+                              >
+                                <Pencil className="w-3 h-3" />
+                              </button>
+                              {onDeleteDataSource && (
+                                <button
+                                  type="button"
+                                  onClick={() => void onDeleteDataSource(ds.id)}
+                                  className="p-1.5 rounded bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 cursor-pointer"
+                                  title="Delete custom jumper"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <BulkActionBar
+                      variant="dark"
+                      selectedCount={selectedCustomIds.length}
+                      entityLabel="Custom Jumper"
+                      onClearSelection={() => setSelectedCustomIds([])}
+                    >
+                      {onBatchUpdateDataSources && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onBatchUpdateDataSources(selectedCustomIds, {
+                                status: 'active',
+                                customFaulStatus: 'operational',
+                              });
+                              setSelectedCustomIds([]);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 text-xs font-medium hover:bg-emerald-500/30 cursor-pointer"
+                          >
+                            Set Operational
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onBatchUpdateDataSources(selectedCustomIds, {
+                                status: 'paused',
+                                customFaulStatus: 'maintenance',
+                              });
+                              setSelectedCustomIds([]);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-rose-500/20 border border-rose-500/40 text-rose-200 text-xs font-medium hover:bg-rose-500/30 cursor-pointer"
+                          >
+                            Flag Maintenance
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const bundle = buildWorkspaceConfigBundle({
+                            exportedBy: user.email || 'admin',
+                            dataSources: userDataSources,
+                            surveys: [],
+                            webhooks: [],
+                            selectedDataSourceIds: selectedCustomIds,
+                          });
+                          downloadJsonBundle(bundle, 'faul_custom_jumpers_selected.json');
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 text-xs font-medium hover:bg-slate-700 cursor-pointer"
+                      >
+                        Export JSON
+                      </button>
+                      {onBatchDeleteDataSources && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await onBatchDeleteDataSources(selectedCustomIds);
+                            setSelectedCustomIds([]);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          Bulk Delete
+                        </button>
+                      )}
+                    </BulkActionBar>
+                  </div>
+                )}
+              </section>
+            )}
 
             {savedNotice && (
               <div className="rounded-lg bg-emerald-500/15 border border-emerald-500/35 px-4 py-2.5 text-xs text-emerald-200 flex items-center justify-between">
@@ -1430,14 +2037,68 @@ export function FaulAppConsole({
               </div>
             )}
 
+            {activeModule.status === 'maintenance' && (
+              <div className="rounded-xl bg-amber-500/12 border border-amber-500/45 px-4 py-3 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-bold text-amber-200 flex items-center gap-2">
+                      <span>Maintenance Mode Active — {routerTitle} · {activeModule.name}</span>
+                      <span className="px-1.5 py-0.2 rounded bg-amber-500/25 border border-amber-400/40 font-mono text-[10px] uppercase">
+                        MAINTENANCE
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-amber-100/80 mt-0.5">
+                      This module is flagged for maintenance verification. All parameter bindings, manual token editing, URL extraction, live HTTP probes, and callback dispatch tests remain 100% enabled.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => toggleSubModuleMaintenance(activeModule)}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-400/40 hover:bg-emerald-500/30 text-emerald-100 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+                >
+                  Mark Operational
+                </button>
+              </div>
+            )}
+
             {/* ROUTER TIPS & QUICK FLOW CARD */}
             <section className="rounded-2xl bg-[#091020]/90 border border-violet-500/25 p-5 space-y-4 shadow-xl">
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
-                <h2 className="font-display text-sm font-bold text-white">
-                  {routerTitle} — tips
-                </h2>
-                <span className="text-slate-400">{activeModule.tipSummary}</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      activeModule.status === 'maintenance' ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'
+                    }`}
+                  />
+                  <h2 className="font-display text-sm font-bold text-white">
+                    {routerTitle} — tips
+                  </h2>
+                  {activeModule.status === 'maintenance' && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 font-mono text-[10px]">
+                      <AlertTriangle className="w-3 h-3" />
+                      MAINTENANCE
+                    </span>
+                  )}
+                  <span className="text-slate-400">{activeModule.tipSummary}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => toggleSubModuleMaintenance(activeModule)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium whitespace-nowrap cursor-pointer ${
+                    activeModule.status === 'maintenance'
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/25'
+                      : 'bg-amber-500/10 border-amber-500/35 text-amber-200 hover:bg-amber-500/20'
+                  }`}
+                >
+                  <AlertTriangle className="w-3 h-3" />
+                  <span>
+                    {activeModule.status === 'maintenance'
+                      ? 'Clear Maintenance Flag'
+                      : 'Flag Maintenance'}
+                  </span>
+                </button>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-1">
@@ -1564,9 +2225,15 @@ export function FaulAppConsole({
             {/* SEARCH JUMPER CONSOLE CARD */}
             <section className="rounded-2xl bg-[#091020]/95 border border-violet-500/25 p-5 space-y-4 shadow-xl">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="font-display text-sm font-bold text-slate-100">
-                  Search Jumper{' '}
-                  <span className="text-amber-300 ml-1">{activeModule.name}</span>
+                <h2 className="font-display text-sm font-bold text-slate-100 flex flex-wrap items-center gap-2">
+                  <span>Search Jumper</span>
+                  <span className="text-amber-300">{activeModule.name}</span>
+                  {activeModule.status === 'maintenance' && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 font-mono text-[10px]">
+                      <AlertTriangle className="w-3 h-3" />
+                      MAINTENANCE
+                    </span>
+                  )}
                 </h2>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -2084,10 +2751,83 @@ export function FaulAppConsole({
               {activeModal === 'history' && (
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-slate-400">
-                      {jumperHistory.length} saved jumper verification(s)
-                    </span>
-                    <div className="flex items-center gap-2">
+                    <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={
+                          jumperHistory.length > 0 &&
+                          jumperHistory.every((h) => selectedHistoryIds.includes(h.id))
+                        }
+                        onChange={(e) =>
+                          setSelectedHistoryIds(
+                            e.target.checked ? jumperHistory.map((h) => h.id) : []
+                          )
+                        }
+                        className="rounded border-slate-700 bg-slate-900"
+                      />
+                      <span>
+                        {jumperHistory.length} saved jumper verification(s)
+                        {selectedHistoryIds.length > 0 ? ` (${selectedHistoryIds.length} selected)` : ''}
+                      </span>
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {selectedHistoryIds.length > 0 && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const picked = jumperHistory.filter((h) =>
+                                selectedHistoryIds.includes(h.id)
+                              );
+                              const headers = [
+                                'Timestamp',
+                                'Router',
+                                'Module',
+                                'Primary Token',
+                                'HTTP Status',
+                                'Complete URL',
+                              ];
+                              const esc = (v: unknown) => {
+                                const s = v == null ? '' : String(v);
+                                return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+                              };
+                              const rows = picked.map((h) =>
+                                [
+                                  h.createdAt,
+                                  h.routerTitle,
+                                  h.moduleName,
+                                  h.primaryToken,
+                                  h.httpStatus ?? '',
+                                  h.completeUrl,
+                                ]
+                                  .map(esc)
+                                  .join(',')
+                              );
+                              triggerCsvDownload(
+                                `faul_history_selected_${new Date().toISOString().slice(0, 10)}.csv`,
+                                `\uFEFF${[headers.map(esc).join(','), ...rows].join('\r\n')}`
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-500/20 border border-sky-500/35 text-sky-200 cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Export Selected ({selectedHistoryIds.length})</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setJumperHistory((prev) =>
+                                prev.filter((h) => !selectedHistoryIds.includes(h.id))
+                              );
+                              setSelectedHistoryIds([]);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 text-white font-semibold cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete Selected</span>
+                          </button>
+                        </>
+                      )}
                       <button
                         type="button"
                         disabled={jumperHistory.length === 0}
@@ -2100,7 +2840,10 @@ export function FaulAppConsole({
                       <button
                         type="button"
                         disabled={jumperHistory.length === 0}
-                        onClick={() => setJumperHistory([])}
+                        onClick={() => {
+                          setJumperHistory([]);
+                          setSelectedHistoryIds([]);
+                        }}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 hover:bg-rose-500/25 cursor-pointer disabled:opacity-40"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -2115,57 +2858,78 @@ export function FaulAppConsole({
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      {jumperHistory.map((h) => (
-                        <div
-                          key={h.id}
-                          className="rounded-xl bg-slate-900/70 border border-slate-800 p-3 space-y-2"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-semibold text-white">
-                              {h.routerTitle} ·{' '}
-                              <span className="text-amber-300">{h.moduleName}</span>
-                            </span>
-                            <div className="flex items-center gap-2">
-                              {h.httpStatus ? (
-                                <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono text-[10px]">
-                                  HTTP {h.httpStatus}
+                      {jumperHistory.map((h) => {
+                        const checked = selectedHistoryIds.includes(h.id);
+                        return (
+                          <div
+                            key={h.id}
+                            className={`rounded-xl border p-3 space-y-2 ${
+                              checked
+                                ? 'bg-violet-500/15 border-violet-500/45'
+                                : 'bg-slate-900/70 border-slate-800'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <label className="inline-flex items-center gap-2 font-semibold text-white cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) =>
+                                    setSelectedHistoryIds((prev) =>
+                                      e.target.checked
+                                        ? [...prev, h.id]
+                                        : prev.filter((x) => x !== h.id)
+                                    )
+                                  }
+                                  className="rounded border-slate-700 bg-slate-900"
+                                />
+                                <span>
+                                  {h.routerTitle} ·{' '}
+                                  <span className="text-amber-300">{h.moduleName}</span>
                                 </span>
-                              ) : null}
-                              <span className="text-[10px] text-slate-500">
-                                {new Date(h.createdAt).toLocaleString()}
-                              </span>
+                              </label>
+                              <div className="flex items-center gap-2">
+                                {h.httpStatus ? (
+                                  <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono text-[10px]">
+                                    HTTP {h.httpStatus}
+                                  </span>
+                                ) : null}
+                                <span className="text-[10px] text-slate-500">
+                                  {new Date(h.createdAt).toLocaleString()}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="font-mono text-[11px] text-sky-300 break-all">
+                              {h.completeUrl}
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const targetRouter = visibleRouters.find((r) => r.id === h.routerId);
+                                  if (targetRouter) {
+                                    setSelectedRouter(targetRouter);
+                                    setSelectedModuleId(h.moduleId);
+                                    setViewMode('workspace');
+                                  }
+                                  setJumperSearchInput(h.rawInput);
+                                  setActiveModal(null);
+                                }}
+                                className="px-2.5 py-1 rounded bg-violet-600/25 border border-violet-500/40 text-violet-200 hover:bg-violet-600/35 cursor-pointer"
+                              >
+                                Reload into Jumper
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleCopy(`hist_${h.id}`, h.completeUrl)}
+                                className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                              >
+                                Copy Complete URL
+                              </button>
                             </div>
                           </div>
-                          <div className="font-mono text-[11px] text-sky-300 break-all">
-                            {h.completeUrl}
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const targetRouter = visibleRouters.find((r) => r.id === h.routerId);
-                                if (targetRouter) {
-                                  setSelectedRouter(targetRouter);
-                                  setSelectedModuleId(h.moduleId);
-                                  setViewMode('workspace');
-                                }
-                                setJumperSearchInput(h.rawInput);
-                                setActiveModal(null);
-                              }}
-                              className="px-2.5 py-1 rounded bg-violet-600/25 border border-violet-500/40 text-violet-200 hover:bg-violet-600/35 cursor-pointer"
-                            >
-                              Reload into Jumper
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleCopy(`hist_${h.id}`, h.completeUrl)}
-                              className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
-                            >
-                              Copy Complete URL
-                            </button>
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -2387,6 +3151,263 @@ export function FaulAppConsole({
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+      {/* + ADD / EDIT CUSTOM JUMPER MODAL */}
+      {showAddJumperModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl rounded-2xl bg-[#0e1526] border border-slate-700/80 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+              <h3 className="font-display text-sm font-bold text-white flex items-center gap-2">
+                <Plus className="w-4 h-4 text-emerald-400" />
+                <span>
+                  {jumperForm.id ? 'Edit Custom Jumper Module' : '+ ADD JUMPER (Synced to Firestore)'}
+                </span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowAddJumperModal(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                aria-label="Close Add Jumper modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSaveCustomJumper}
+              className="p-5 space-y-4 max-h-[78vh] overflow-y-auto text-xs text-slate-200"
+            >
+              {customModalError && (
+                <div className="rounded-lg bg-rose-500/15 border border-rose-500/40 px-3 py-2 text-rose-200">
+                  {customModalError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block font-mono text-[10px] uppercase text-slate-400">
+                    Target Router
+                  </label>
+                  <select
+                    value={jumperForm.routerId}
+                    onChange={(e) => {
+                      const nextRouter =
+                        visibleRouters.find((r) => r.id === e.target.value) || selectedRouter;
+                      setJumperForm((prev) => ({
+                        ...prev,
+                        routerId: nextRouter.id,
+                        routerLabel: cleanLabel(nextRouter, isAdmin),
+                        providerType: mapProviderType(nextRouter.provider),
+                        baseUrl: prev.id ? prev.baseUrl : nextRouter.baseUrl,
+                      }));
+                    }}
+                    className="w-full px-3 py-2 rounded-lg bg-[#070d1c] border border-slate-800 text-slate-100"
+                  >
+                    {visibleRouters
+                      .filter((r) => r.id !== 'baul_inicio')
+                      .map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {cleanLabel(r, isAdmin)}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block font-mono text-[10px] uppercase text-slate-400">
+                    Module Display Name *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={jumperForm.moduleName}
+                    onChange={(e) =>
+                      setJumperForm((prev) => ({ ...prev, moduleName: e.target.value }))
+                    }
+                    placeholder="e.g. Custom WiseSample 4-10 Bridge"
+                    className="w-full px-3 py-2 rounded-lg bg-[#070d1c] border border-slate-800 text-slate-100 placeholder:text-slate-600"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block font-mono text-[10px] uppercase text-slate-400">
+                    Group
+                  </label>
+                  <select
+                    value={jumperForm.group}
+                    onChange={(e) =>
+                      setJumperForm((prev) => ({
+                        ...prev,
+                        group: e.target.value === 'core' ? 'core' : 'generators',
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-[#070d1c] border border-slate-800 text-slate-100"
+                  >
+                    <option value="generators">--GENERATORS--</option>
+                    <option value="core">Core Module</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block font-mono text-[10px] uppercase text-slate-400">
+                    Operational Status
+                  </label>
+                  <select
+                    value={jumperForm.status}
+                    onChange={(e) =>
+                      setJumperForm((prev) => ({
+                        ...prev,
+                        status: e.target.value === 'maintenance' ? 'maintenance' : 'operational',
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-[#070d1c] border border-slate-800 text-slate-100"
+                  >
+                    <option value="operational">Operational (Active)</option>
+                    <option value="maintenance">Maintenance (Flagged)</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block font-mono text-[10px] uppercase text-slate-400">
+                    Primary Token Field
+                  </label>
+                  <input
+                    type="text"
+                    value={jumperForm.primaryFieldKey}
+                    onChange={(e) =>
+                      setJumperForm((prev) => ({ ...prev, primaryFieldKey: e.target.value }))
+                    }
+                    placeholder="psid / fingerprint / rid / id"
+                    className="w-full px-3 py-2 rounded-lg bg-[#070d1c] border border-slate-800 font-mono text-slate-100"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block font-mono text-[10px] uppercase text-slate-400">
+                    Custom Regex Extractor (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={jumperForm.regexPattern || ''}
+                    onChange={(e) =>
+                      setJumperForm((prev) => ({ ...prev, regexPattern: e.target.value }))
+                    }
+                    placeholder="e.g. \\b\\d{4}-\\d{10}-\\d{3}-\\d{8}\\b"
+                    className="w-full px-3 py-2 rounded-lg bg-[#070d1c] border border-slate-800 font-mono text-slate-100 placeholder:text-slate-600"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block font-mono text-[10px] uppercase text-slate-400">
+                  Base URL *
+                </label>
+                <input
+                  type="url"
+                  required
+                  value={jumperForm.baseUrl}
+                  onChange={(e) =>
+                    setJumperForm((prev) => ({ ...prev, baseUrl: e.target.value }))
+                  }
+                  className="w-full px-3 py-2 rounded-lg bg-[#070d1c] border border-slate-800 font-mono text-slate-100"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block font-mono text-[10px] uppercase text-slate-400">
+                    Complete Exit Template
+                  </label>
+                  <input
+                    type="text"
+                    value={jumperForm.redirectCompleteUrl}
+                    onChange={(e) =>
+                      setJumperForm((prev) => ({ ...prev, redirectCompleteUrl: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-[#070d1c] border border-slate-800 font-mono text-slate-100"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block font-mono text-[10px] uppercase text-slate-400">
+                    Terminate Exit Template
+                  </label>
+                  <input
+                    type="text"
+                    value={jumperForm.redirectTerminateUrl}
+                    onChange={(e) =>
+                      setJumperForm((prev) => ({ ...prev, redirectTerminateUrl: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-[#070d1c] border border-slate-800 font-mono text-slate-100"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block font-mono text-[10px] uppercase text-slate-400">
+                    Quotafull Exit Template
+                  </label>
+                  <input
+                    type="text"
+                    value={jumperForm.redirectQuotafullUrl}
+                    onChange={(e) =>
+                      setJumperForm((prev) => ({ ...prev, redirectQuotafullUrl: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-[#070d1c] border border-slate-800 font-mono text-slate-100"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block font-mono text-[10px] uppercase text-slate-400">
+                    Security / Callback Template
+                  </label>
+                  <input
+                    type="text"
+                    value={jumperForm.callbackUrl}
+                    onChange={(e) =>
+                      setJumperForm((prev) => ({ ...prev, callbackUrl: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-[#070d1c] border border-slate-800 font-mono text-slate-100"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShowAddJumperModal(false)}
+                  className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingCustomJumper}
+                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold cursor-pointer"
+                >
+                  {savingCustomJumper
+                    ? 'Syncing...'
+                    : jumperForm.id
+                    ? 'Update Jumper Module'
+                    : 'Save & Sync Jumper'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* PRE-SEEDED CONTEXT AI ASSISTANT DRAWER */}
+      {showAssistantDrawer && (
+        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex justify-end">
+          <div className="w-full max-w-2xl h-full bg-white shadow-2xl p-3 flex flex-col">
+            <GeminiChatWidget
+              onClose={() => setShowAssistantDrawer(false)}
+              contextBanner={`${routerTitle} · ${activeModule.name} (${
+                activeModule.status === 'maintenance' ? 'MAINTENANCE' : 'OPERATIONAL'
+              })`}
+              initialPrompt={`Analyze router ${routerTitle} (${activeModule.name}). Primary token (${activeModule.primaryTokenLabel}): ${
+                extraction.extractedParams[activeModule.primaryFieldKey] || activeModule.exampleTokenValue
+              }. Complete callback: ${exitUrls.complete}`}
+            />
           </div>
         </div>
       )}

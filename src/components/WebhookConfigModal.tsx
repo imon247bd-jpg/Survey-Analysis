@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { SCHEMA_LIMITS, type WebhookConfig } from '../types/survey';
+import { BulkActionBar } from './BulkActionBar';
 
 interface WebhookQuotaEvent {
   timestamp: string;
@@ -73,6 +74,16 @@ interface WebhookConfigModalProps {
     dailyQuotaLimit: number;
   }) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  onBatchUpdate?: (
+    ids: string[],
+    patch: {
+      active?: boolean;
+      rateLimitMaxPerMinute?: number;
+      burstLimit?: number;
+      dailyQuotaLimit?: number;
+    }
+  ) => Promise<void>;
+  onBatchDelete?: (ids: string[]) => Promise<void>;
   onClose: () => void;
 }
 
@@ -106,6 +117,8 @@ export function WebhookConfigModal({
   canEdit = true,
   onSave,
   onDelete,
+  onBatchUpdate,
+  onBatchDelete,
   onClose,
 }: WebhookConfigModalProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -125,6 +138,19 @@ export function WebhookConfigModal({
   const [testResult, setTestResult] = useState<{ ok: boolean; throttled?: boolean; text: string } | null>(
     null
   );
+
+  // Multi-select bulk actions state
+  const [selectedWebhookIds, setSelectedWebhookIds] = useState<Set<string>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkDeleteConfirm, setBulkDeleteConfirm] = useState(false);
+
+  useEffect(() => {
+    const valid = new Set(webhooks.map((w) => w.id));
+    setSelectedWebhookIds((prev) => {
+      const next = new Set(Array.from(prev).filter((id) => valid.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [webhooks]);
 
   const [quotaMap, setQuotaMap] = useState<Record<string, WebhookQuotaSnapshot>>({});
   const [summary, setSummary] = useState<QuotaSummary>({
@@ -615,9 +641,33 @@ export function WebhookConfigModal({
         {/* Existing Webhooks List */}
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-display text-sm font-semibold text-slate-900">
-              Configured Endpoints ({webhooks.length})
-            </h3>
+            <div className="flex items-center gap-3">
+              {canEdit && webhooks.length > 0 && (
+                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={
+                      webhooks.length > 0 &&
+                      webhooks.every((w) => selectedWebhookIds.has(w.id))
+                    }
+                    onChange={(e) => {
+                      if (e.target.checked) {
+                        setSelectedWebhookIds(new Set(webhooks.map((w) => w.id)));
+                      } else {
+                        setSelectedWebhookIds(new Set());
+                      }
+                      setBulkDeleteConfirm(false);
+                    }}
+                    className="rounded border-slate-300 text-slate-900 cursor-pointer"
+                    aria-label="Select all webhooks"
+                  />
+                  <span>Select All</span>
+                </label>
+              )}
+              <h3 className="font-display text-sm font-semibold text-slate-900">
+                Configured Endpoints ({webhooks.length})
+              </h3>
+            </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -671,15 +721,37 @@ export function WebhookConfigModal({
                 const deliveredCount = quota?.totalDeliveredCount ?? 0;
                 const recentEvents = quota?.recentEvents ?? [];
                 const showLog = Boolean(expandedLogs[wh.id]);
+                const isSelected = selectedWebhookIds.has(wh.id);
 
                 return (
                   <div
                     key={wh.id}
-                    className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-3"
+                    className={`border rounded-lg p-4 space-y-3 transition-colors ${
+                      isSelected
+                        ? 'bg-white border-slate-900 ring-1 ring-slate-900/10'
+                        : 'bg-slate-50 border-slate-200'
+                    }`}
                   >
                     <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2 text-xs">
+                          {canEdit && (
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={(e) => {
+                                setSelectedWebhookIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (e.target.checked) next.add(wh.id);
+                                  else next.delete(wh.id);
+                                  return next;
+                                });
+                                setBulkDeleteConfirm(false);
+                              }}
+                              aria-label={`Select ${wh.name}`}
+                              className="rounded border-slate-300 text-slate-900 cursor-pointer"
+                            />
+                          )}
                           <span className="font-semibold text-slate-900 text-sm">{wh.name}</span>
                           <span className="text-slate-300">·</span>
                           <span
@@ -859,6 +931,117 @@ export function WebhookConfigModal({
                   </div>
                 );
               })}
+
+              {canEdit && selectedWebhookIds.size > 0 && (
+                <BulkActionBar
+                  selectedCount={selectedWebhookIds.size}
+                  entityLabel="webhook(s)"
+                  variant="light"
+                  onClearSelection={() => {
+                    setSelectedWebhookIds(new Set());
+                    setBulkDeleteConfirm(false);
+                  }}
+                >
+                  {onBatchUpdate && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={bulkBusy}
+                        onClick={async () => {
+                          setBulkBusy(true);
+                          try {
+                            await onBatchUpdate(Array.from(selectedWebhookIds), { active: true });
+                            setSelectedWebhookIds(new Set());
+                          } finally {
+                            setBulkBusy(false);
+                          }
+                        }}
+                        className="px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Enable Selected
+                      </button>
+                      <button
+                        type="button"
+                        disabled={bulkBusy}
+                        onClick={async () => {
+                          setBulkBusy(true);
+                          try {
+                            await onBatchUpdate(Array.from(selectedWebhookIds), { active: false });
+                            setSelectedWebhookIds(new Set());
+                          } finally {
+                            setBulkBusy(false);
+                          }
+                        }}
+                        className="px-2.5 py-1.5 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Pause Selected
+                      </button>
+                      {RATE_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          disabled={bulkBusy}
+                          onClick={async () => {
+                            setBulkBusy(true);
+                            try {
+                              await onBatchUpdate(Array.from(selectedWebhookIds), {
+                                rateLimitMaxPerMinute: preset.rateLimitMaxPerMinute,
+                                burstLimit: preset.burstLimit,
+                                dailyQuotaLimit: preset.dailyQuotaLimit,
+                              });
+                              setSelectedWebhookIds(new Set());
+                            } finally {
+                              setBulkBusy(false);
+                            }
+                          }}
+                          className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          {preset.label} Rate
+                        </button>
+                      ))}
+                    </>
+                  )}
+                  {onBatchDelete && (
+                    bulkDeleteConfirm ? (
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={bulkBusy}
+                          onClick={async () => {
+                            setBulkBusy(true);
+                            try {
+                              await onBatchDelete(Array.from(selectedWebhookIds));
+                              setSelectedWebhookIds(new Set());
+                              setBulkDeleteConfirm(false);
+                            } finally {
+                              setBulkBusy(false);
+                            }
+                          }}
+                          className="px-2.5 py-1.5 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          {bulkBusy ? 'Deleting...' : `Confirm Delete (${selectedWebhookIds.size})`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setBulkDeleteConfirm(false)}
+                          className="px-2 py-1 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setBulkDeleteConfirm(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete Selected</span>
+                      </button>
+                    )
+                  )}
+                </BulkActionBar>
+              )}
             </div>
           )}
         </div>

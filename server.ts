@@ -49,6 +49,11 @@ interface WebhookQuotaTracker {
 
 const ownerWebhookRegistry = new Map<string, RegisteredWebhook[]>();
 const webhookQuotaRegistry = new Map<string, WebhookQuotaTracker>();
+const sharedOwnerCanonicalMap = new Map<string, string>();
+
+function resolveWebhookScopeKey(ownerId: string): string {
+  return sharedOwnerCanonicalMap.get(ownerId) || ownerId;
+}
 
 function clampQuotaInt(raw: unknown, fallback: number, min: number, max: number): number {
   const num = Number(raw);
@@ -61,7 +66,7 @@ function currentUtcDateKey(nowMs = Date.now()): string {
 }
 
 function getWebhookTrackerKey(ownerId: string, webhookId: string): string {
-  return `${ownerId}:${webhookId}`;
+  return `${resolveWebhookScopeKey(ownerId)}:${webhookId}`;
 }
 
 function getOrCreateWebhookTracker(ownerId: string, webhookId: string): WebhookQuotaTracker {
@@ -536,11 +541,318 @@ async function dispatchSingleWebhook(
   }
 }
 
+interface AuthorizedDomainEntry {
+  id: string;
+  domain: string;
+  origin: string;
+  label: string;
+  category: 'app_runtime' | 'router_partner' | 'oauth_origin' | 'custom';
+  status: 'authorized' | 'revoked';
+  addedBy: string;
+  updatedAt: string;
+}
+
+const DEFAULT_AUTHORIZED_DOMAINS: Omit<AuthorizedDomainEntry, 'updatedAt'>[] = [
+  {
+    id: 'dom_aistudio_dev',
+    domain: 'ais-dev-pvec7fl5dlk6xvwnbsjun5-560899872879.asia-southeast1.run.app',
+    origin: 'https://ais-dev-pvec7fl5dlk6xvwnbsjun5-560899872879.asia-southeast1.run.app',
+    label: 'AI Studio Dev Preview Runtime',
+    category: 'app_runtime',
+    status: 'authorized',
+    addedBy: 'imon247bd@gmail.com & muhaminuli@gmail.com',
+  },
+  {
+    id: 'dom_aistudio_pre',
+    domain: 'ais-pre-pvec7fl5dlk6xvwnbsjun5-560899872879.asia-southeast1.run.app',
+    origin: 'https://ais-pre-pvec7fl5dlk6xvwnbsjun5-560899872879.asia-southeast1.run.app',
+    label: 'AI Studio Shared App Runtime',
+    category: 'app_runtime',
+    status: 'authorized',
+    addedBy: 'imon247bd@gmail.com & muhaminuli@gmail.com',
+  },
+  {
+    id: 'dom_localhost_3000',
+    domain: 'localhost:3000',
+    origin: 'http://localhost:3000',
+    label: 'Local Dev Server (Port 3000)',
+    category: 'app_runtime',
+    status: 'authorized',
+    addedBy: 'imon247bd@gmail.com & muhaminuli@gmail.com',
+  },
+  {
+    id: 'dom_firebase_app',
+    domain: 'gen-lang-client-0014417377.firebaseapp.com',
+    origin: 'https://gen-lang-client-0014417377.firebaseapp.com',
+    label: 'Firebase Auth Domain',
+    category: 'oauth_origin',
+    status: 'authorized',
+    addedBy: 'imon247bd@gmail.com & muhaminuli@gmail.com',
+  },
+  {
+    id: 'dom_firebase_web_app',
+    domain: 'gen-lang-client-0014417377.web.app',
+    origin: 'https://gen-lang-client-0014417377.web.app',
+    label: 'Firebase Hosting Domain',
+    category: 'oauth_origin',
+    status: 'authorized',
+    addedBy: 'imon247bd@gmail.com & muhaminuli@gmail.com',
+  },
+  {
+    id: 'dom_baul_www',
+    domain: 'www.baul.app',
+    origin: 'https://www.baul.app',
+    label: 'BAUL.APP Upstream Router Portal',
+    category: 'router_partner',
+    status: 'authorized',
+    addedBy: 'imon247bd@gmail.com & muhaminuli@gmail.com',
+  },
+  {
+    id: 'dom_faul_router',
+    domain: 'router.faul.app',
+    origin: 'https://router.faul.app',
+    label: 'FAUL.APP Unified Router Gateway',
+    category: 'router_partner',
+    status: 'authorized',
+    addedBy: 'imon247bd@gmail.com & muhaminuli@gmail.com',
+  },
+  {
+    id: 'dom_cint_s',
+    domain: 's.cint.com',
+    origin: 'https://s.cint.com',
+    label: 'Cint Global Survey Router',
+    category: 'router_partner',
+    status: 'authorized',
+    addedBy: 'imon247bd@gmail.com & muhaminuli@gmail.com',
+  },
+  {
+    id: 'dom_samplicio_us',
+    domain: 'www.samplicio.us',
+    origin: 'https://www.samplicio.us',
+    label: 'Lucid / Samplicio Fulcrum Router',
+    category: 'router_partner',
+    status: 'authorized',
+    addedBy: 'imon247bd@gmail.com & muhaminuli@gmail.com',
+  },
+  {
+    id: 'dom_spectrum',
+    domain: 'surveys.spectrumsurveys.com',
+    origin: 'https://surveys.spectrumsurveys.com',
+    label: 'PureSpectrum Router',
+    category: 'router_partner',
+    status: 'authorized',
+    addedBy: 'imon247bd@gmail.com & muhaminuli@gmail.com',
+  },
+  {
+    id: 'dom_dynata_dkr1',
+    domain: 'dkr1.ssisurveys.com',
+    origin: 'https://dkr1.ssisurveys.com',
+    label: 'Dynata / SSI Datacenter 1',
+    category: 'router_partner',
+    status: 'authorized',
+    addedBy: 'imon247bd@gmail.com & muhaminuli@gmail.com',
+  },
+  {
+    id: 'dom_dynata_dkr2',
+    domain: 'dkr2.ssisurveys.com',
+    origin: 'https://dkr2.ssisurveys.com',
+    label: 'Dynata / SSI Datacenter 2',
+    category: 'router_partner',
+    status: 'authorized',
+    addedBy: 'imon247bd@gmail.com & muhaminuli@gmail.com',
+  },
+  {
+    id: 'dom_qualtrics_notch',
+    domain: 'notch.insights.supply',
+    origin: 'https://notch.insights.supply',
+    label: 'Notch / Insights Supply Callback Endpoint',
+    category: 'router_partner',
+    status: 'authorized',
+    addedBy: 'imon247bd@gmail.com & muhaminuli@gmail.com',
+  },
+  {
+    id: 'dom_toluna',
+    domain: 'ups.surveyrouter.com',
+    origin: 'https://ups.surveyrouter.com',
+    label: 'Toluna Survey Router',
+    category: 'router_partner',
+    status: 'authorized',
+    addedBy: 'imon247bd@gmail.com & muhaminuli@gmail.com',
+  },
+  {
+    id: 'dom_prodege',
+    domain: 'www.swagbucks.com',
+    origin: 'https://www.swagbucks.com',
+    label: 'Prodege MR Callback Router',
+    category: 'router_partner',
+    status: 'authorized',
+    addedBy: 'imon247bd@gmail.com & muhaminuli@gmail.com',
+  },
+  {
+    id: 'dom_cpx',
+    domain: 'offers.cpx-research.com',
+    origin: 'https://offers.cpx-research.com',
+    label: 'CPX Research Offerwall Router',
+    category: 'router_partner',
+    status: 'authorized',
+    addedBy: 'imon247bd@gmail.com & muhaminuli@gmail.com',
+  },
+];
+
+const authorizedDomainsRegistry = new Map<string, AuthorizedDomainEntry>();
+for (const entry of DEFAULT_AUTHORIZED_DOMAINS) {
+  authorizedDomainsRegistry.set(entry.domain.toLowerCase(), {
+    ...entry,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+function isOriginAuthorized(originHeader: string | undefined): boolean {
+  if (!originHeader) return true;
+  try {
+    const u = new URL(originHeader);
+    const hostKey = u.host.toLowerCase();
+    const hostnameKey = u.hostname.toLowerCase();
+    const hit =
+      authorizedDomainsRegistry.get(hostKey) ||
+      authorizedDomainsRegistry.get(hostnameKey);
+    if (hit) {
+      return hit.status === 'authorized';
+    }
+    if (
+      hostnameKey === 'localhost' ||
+      hostnameKey === '127.0.0.1' ||
+      hostnameKey.endsWith('.run.app')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 async function startServer() {
   const app = express();
   const port = 3000;
 
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && isOriginAuthorized(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-Requested-With, X-Router-Api-Key'
+      );
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+    }
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+    return next();
+  });
+
   app.use(express.json({ limit: '512kb' }));
+
+  app.get('/api/security/domains', (_req, res) => {
+    const domains = Array.from(authorizedDomainsRegistry.values()).sort((a, b) =>
+      a.category.localeCompare(b.category) || a.domain.localeCompare(b.domain)
+    );
+    return res.json({
+      domains,
+      syncedAdmins: ['imon247bd@gmail.com', 'muhaminuli@gmail.com'],
+      checkedAt: new Date().toISOString(),
+    });
+  });
+
+  app.post('/api/security/domains/sync', (req, res) => {
+    const incoming = Array.isArray(req.body?.domains) ? req.body.domains : [];
+    for (const item of incoming.slice(0, 100)) {
+      if (!item || typeof item.domain !== 'string' || typeof item.origin !== 'string') continue;
+      const domainKey = item.domain.trim().toLowerCase().slice(0, 200);
+      if (!domainKey) continue;
+      authorizedDomainsRegistry.set(domainKey, {
+        id:
+          typeof item.id === 'string' && item.id.trim()
+            ? item.id.trim().slice(0, 128)
+            : `dom_${crypto.createHash('md5').update(domainKey).digest('hex').slice(0, 12)}`,
+        domain: domainKey,
+        origin: item.origin.trim().slice(0, 260),
+        label:
+          typeof item.label === 'string' && item.label.trim()
+            ? item.label.trim().slice(0, 120)
+            : domainKey,
+        category:
+          item.category === 'app_runtime' ||
+          item.category === 'router_partner' ||
+          item.category === 'oauth_origin'
+            ? item.category
+            : 'custom',
+        status: item.status === 'revoked' ? 'revoked' : 'authorized',
+        addedBy:
+          typeof item.addedBy === 'string' && item.addedBy.trim()
+            ? item.addedBy.trim().slice(0, 200)
+            : 'imon247bd@gmail.com & muhaminuli@gmail.com',
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    return res.json({
+      success: true,
+      domains: Array.from(authorizedDomainsRegistry.values()),
+    });
+  });
+
+  app.post('/api/security/domains/authorize', (req, res) => {
+    const rawInput = typeof req.body?.domain === 'string' ? req.body.domain.trim() : '';
+    const label = typeof req.body?.label === 'string' ? req.body.label.trim() : '';
+    const category =
+      req.body?.category === 'app_runtime' ||
+      req.body?.category === 'router_partner' ||
+      req.body?.category === 'oauth_origin'
+        ? req.body.category
+        : 'custom';
+    const addedBy =
+      typeof req.body?.addedBy === 'string' && req.body.addedBy.trim()
+        ? req.body.addedBy.trim().slice(0, 200)
+        : 'imon247bd@gmail.com & muhaminuli@gmail.com';
+    const status = req.body?.status === 'revoked' ? 'revoked' : 'authorized';
+
+    if (!rawInput) {
+      return res.status(400).json({ error: 'Domain or origin URL is required.' });
+    }
+    const candidate = /^https?:\/\//i.test(rawInput) ? rawInput : `https://${rawInput}`;
+    let parsed: URL;
+    try {
+      parsed = new URL(candidate);
+    } catch {
+      return res.status(400).json({ error: 'Invalid domain or URL format.' });
+    }
+
+    const domainKey = parsed.host.toLowerCase();
+    const entry: AuthorizedDomainEntry = {
+      id: `dom_${crypto.createHash('md5').update(domainKey).digest('hex').slice(0, 12)}`,
+      domain: domainKey,
+      origin: `${parsed.protocol}//${parsed.host}`,
+      label: (label || domainKey).slice(0, 120),
+      category,
+      status,
+      addedBy,
+      updatedAt: new Date().toISOString(),
+    };
+    authorizedDomainsRegistry.set(domainKey, entry);
+    return res.json({ success: true, entry, domains: Array.from(authorizedDomainsRegistry.values()) });
+  });
+
+  app.delete('/api/security/domains/:domain', (req, res) => {
+    const domainKey = decodeURIComponent(req.params.domain || '').trim().toLowerCase();
+    if (!domainKey) {
+      return res.status(400).json({ error: 'Domain key is required.' });
+    }
+    authorizedDomainsRegistry.delete(domainKey);
+    return res.json({ success: true, domains: Array.from(authorizedDomainsRegistry.values()) });
+  });
 
   // API route for AI survey generation using @google/genai
   app.post('/api/generate-survey', async (req, res) => {
@@ -759,7 +1071,7 @@ Return a strict JSON object with this exact structure (no markdown fences around
   let baulConnectionState = {
     connected: true,
     target: 'https://www.baul.app',
-    account: 'surveymm92725@gmail.com',
+    account: 'imon247bd@gmail.com & muhaminuli@gmail.com',
     status: 'active',
     lastHeartbeat: new Date().toISOString(),
     packetsSynced: 1248,
@@ -878,17 +1190,23 @@ Return a strict JSON object with this exact structure (no markdown fences around
     }
 
     const ridPriority = [
-      'pid',
       'rid',
       'resid',
       'psid',
-      'participant',
       'transaction_id',
+      'trans_id',
+      'user_id',
+      'request_uuid',
+      'participant',
+      'panelist',
+      'resp_id',
+      'sub_id',
       'risn',
       'rvsid',
-      'sid',
       'uid',
       'id',
+      'pid',
+      'sid',
     ];
 
     const results: ExtractedChatCallback[] = [];
@@ -1780,19 +2098,27 @@ Return a strict JSON object with this exact structure (no markdown fences around
     }
   }
 
+  function resolveRouterKeyScope(ownerId: string, sharedAdminGroup?: boolean): string {
+    if (sharedAdminGroup) return 'shared_admin_workspace';
+    return sharedOwnerCanonicalMap.get(ownerId) || ownerId;
+  }
+
   function serializeRouterKeyRecord(rec: RouterApiKeyRecord) {
     expireStaleGraceKey(rec);
     return {
+      ownerId: rec.ownerId,
       targetId: rec.targetId,
       targetName: rec.targetName,
       provider: rec.provider,
       endpointUrl: rec.endpointUrl,
       activeMask: rec.activeMask,
       activeFingerprint: rec.activeFingerprint,
+      activeHash: rec.activeHash,
       activeCreatedAt: rec.activeCreatedAt,
       graceActive: Boolean(rec.graceHash && rec.graceExpiresAt),
       graceMask: rec.graceMask,
       graceFingerprint: rec.graceFingerprint,
+      graceHash: rec.graceHash,
       graceExpiresAt: rec.graceExpiresAt,
       rotatedAt: rec.rotatedAt,
       rotatedBy: rec.rotatedBy,
@@ -1801,16 +2127,20 @@ Return a strict JSON object with this exact structure (no markdown fences around
     };
   }
 
-  function ensureOwnerKeyMap(ownerId: string): Map<string, RouterApiKeyRecord> {
-    let ownerMap = ownerRouterKeyRegistry.get(ownerId);
+  function ensureOwnerKeyMap(ownerId: string, sharedAdminGroup?: boolean): Map<string, RouterApiKeyRecord> {
+    const scopeKey = resolveRouterKeyScope(ownerId, sharedAdminGroup);
+    if (sharedAdminGroup) {
+      sharedOwnerCanonicalMap.set(ownerId, 'shared_admin_workspace');
+    }
+    let ownerMap = ownerRouterKeyRegistry.get(scopeKey);
     if (!ownerMap) {
       ownerMap = new Map<string, RouterApiKeyRecord>();
-      const seededTargets = CONNECTED_BAUL_PROVIDER_TARGETS.slice(0, 12);
+      const seededTargets = CONNECTED_BAUL_PROVIDER_TARGETS;
       const nowIso = new Date().toISOString();
       for (const target of seededTargets) {
         const minted = mintRouterSecret('baul_live_');
         ownerMap.set(target.id, {
-          ownerId,
+          ownerId: scopeKey,
           targetId: target.id,
           targetName: target.name,
           provider: target.provider,
@@ -1831,25 +2161,96 @@ Return a strict JSON object with this exact structure (no markdown fences around
               timestamp: nowIso,
               action: 'initialized',
               fingerprint: minted.fingerprint,
-              actor: 'System Provisioner',
+              actor: 'System Provisioner (Synced Admin)',
             },
           ],
         });
       }
-      ownerRouterKeyRegistry.set(ownerId, ownerMap);
+      ownerRouterKeyRegistry.set(scopeKey, ownerMap);
     }
     return ownerMap;
   }
 
   app.get('/api/routers/keys', (req, res) => {
     const ownerId = typeof req.query.ownerId === 'string' ? req.query.ownerId.trim() : '';
+    const sharedAdmin = req.query.sharedAdmin === 'true';
     if (!ownerId || ownerId.length > 128) {
       return res.status(400).json({ error: 'Valid ownerId query parameter is required.' });
     }
-    const ownerMap = ensureOwnerKeyMap(ownerId);
+    const ownerMap = ensureOwnerKeyMap(ownerId, sharedAdmin);
     const keys = Array.from(ownerMap.values()).map(serializeRouterKeyRecord);
     return res.json({
       ownerId,
+      scopeKey: resolveRouterKeyScope(ownerId, sharedAdmin),
+      keys,
+      graceEnabledCount: keys.filter((k) => k.graceActive).length,
+      checkedAt: new Date().toISOString(),
+    });
+  });
+
+  app.post('/api/routers/keys/sync', (req, res) => {
+    const { ownerId, sharedAdminGroup, persistedKeys } = req.body || {};
+    if (!ownerId || typeof ownerId !== 'string' || !ownerId.trim()) {
+      return res.status(400).json({ error: 'ownerId is required.' });
+    }
+    const cleanOwner = ownerId.trim().slice(0, 128);
+    const ownerMap = ensureOwnerKeyMap(cleanOwner, Boolean(sharedAdminGroup));
+    const scopeKey = resolveRouterKeyScope(cleanOwner, Boolean(sharedAdminGroup));
+
+    if (Array.isArray(persistedKeys)) {
+      for (const item of persistedKeys.slice(0, 100)) {
+        if (!item || typeof item.targetId !== 'string' || typeof item.activeHash !== 'string') {
+          continue;
+        }
+        const targetId = item.targetId.trim().slice(0, 128);
+        const existing = ownerMap.get(targetId);
+        // Hydrate from persisted Firestore record if server initialized fresh defaults or persisted has >= rotations
+        const persistedRot = Number(item.rotationCount || 0);
+        if (
+          !existing ||
+          persistedRot > existing.rotationCount ||
+          (existing.rotationCount === 0 && item.activeHash !== existing.activeHash)
+        ) {
+          const hist: KeyRotationAuditEntry[] = Array.isArray(item.history)
+            ? item.history.slice(0, 15).map((h: Record<string, unknown>) => ({
+                timestamp: String(h.timestamp || h.at || item.rotatedAt || new Date().toISOString()),
+                action:
+                  h.action === 'rotated' || h.action === 'grace_revoked'
+                    ? h.action
+                    : 'initialized',
+                fingerprint: String(h.fingerprint || item.activeFingerprint || ''),
+                actor: String(h.actor || item.rotatedBy || 'Synced Admin'),
+              }))
+            : existing?.history || [];
+          ownerMap.set(targetId, {
+            ownerId: scopeKey,
+            targetId,
+            targetName: String(item.targetName || existing?.targetName || targetId).slice(0, 160),
+            provider: String(item.provider || existing?.provider || 'Baul Router').slice(0, 80),
+            endpointUrl: String(item.endpointUrl || existing?.endpointUrl || '').slice(0, 500),
+            activeHash: String(item.activeHash),
+            activeMask: String(item.activeMask || 'baul_live_••••••••'),
+            activeFingerprint: String(item.activeFingerprint || ''),
+            activeCreatedAt: String(item.activeCreatedAt || new Date().toISOString()),
+            graceHash: item.graceActive && item.graceHash ? String(item.graceHash) : null,
+            graceMask: item.graceActive && item.graceMask ? String(item.graceMask) : null,
+            graceFingerprint:
+              item.graceActive && item.graceFingerprint ? String(item.graceFingerprint) : null,
+            graceExpiresAt:
+              item.graceActive && item.graceExpiresAt ? String(item.graceExpiresAt) : null,
+            rotatedAt: item.rotatedAt ? String(item.rotatedAt) : null,
+            rotatedBy: item.rotatedBy ? String(item.rotatedBy) : null,
+            rotationCount: persistedRot,
+            history: hist,
+          });
+        }
+      }
+    }
+
+    const keys = Array.from(ownerMap.values()).map(serializeRouterKeyRecord);
+    return res.json({
+      success: true,
+      scopeKey,
       keys,
       graceEnabledCount: keys.filter((k) => k.graceActive).length,
       checkedAt: new Date().toISOString(),
@@ -1859,6 +2260,7 @@ Return a strict JSON object with this exact structure (no markdown fences around
   app.post('/api/routers/keys/rotate', (req, res) => {
     const {
       ownerId,
+      sharedAdminGroup,
       targetId,
       targetName,
       provider,
@@ -1876,7 +2278,8 @@ Return a strict JSON object with this exact structure (no markdown fences around
     const hours = clampQuotaInt(graceWindowHours, 24, 1, 720);
     const actor =
       typeof rotatedBy === 'string' && rotatedBy.trim() ? rotatedBy.trim().slice(0, 80) : 'Admin';
-    const ownerMap = ensureOwnerKeyMap(cleanOwner);
+    const ownerMap = ensureOwnerKeyMap(cleanOwner, Boolean(sharedAdminGroup));
+    const scopeKey = resolveRouterKeyScope(cleanOwner, Boolean(sharedAdminGroup));
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const graceExpiresAt = new Date(nowMs + hours * 3600000).toISOString();
@@ -1887,7 +2290,7 @@ Return a strict JSON object with this exact structure (no markdown fences around
     if (!existing) {
       const prior = mintRouterSecret('baul_live_');
       existing = {
-        ownerId: cleanOwner,
+        ownerId: scopeKey,
         targetId: cleanTargetId,
         targetName:
           typeof targetName === 'string' && targetName.trim()
@@ -1947,11 +2350,11 @@ Return a strict JSON object with this exact structure (no markdown fences around
   });
 
   app.post('/api/routers/keys/revoke-grace', (req, res) => {
-    const { ownerId, targetId, actor } = req.body || {};
+    const { ownerId, sharedAdminGroup, targetId, actor } = req.body || {};
     if (!ownerId || typeof ownerId !== 'string' || !targetId || typeof targetId !== 'string') {
       return res.status(400).json({ error: 'ownerId and targetId are required.' });
     }
-    const ownerMap = ensureOwnerKeyMap(ownerId.trim());
+    const ownerMap = ensureOwnerKeyMap(ownerId.trim(), Boolean(sharedAdminGroup));
     const rec = ownerMap.get(targetId.trim());
     if (!rec) {
       return res.status(404).json({ error: 'Integration key record not found.' });
@@ -1976,7 +2379,7 @@ Return a strict JSON object with this exact structure (no markdown fences around
   });
 
   app.post('/api/routers/keys/verify', (req, res) => {
-    const { ownerId, targetId, candidateKey } = req.body || {};
+    const { ownerId, sharedAdminGroup, targetId, candidateKey } = req.body || {};
     if (
       !ownerId ||
       typeof ownerId !== 'string' ||
@@ -1988,7 +2391,7 @@ Return a strict JSON object with this exact structure (no markdown fences around
       return res.status(400).json({ error: 'ownerId, targetId, and candidateKey are required.' });
     }
 
-    const ownerMap = ensureOwnerKeyMap(ownerId.trim());
+    const ownerMap = ensureOwnerKeyMap(ownerId.trim(), Boolean(sharedAdminGroup));
     const rec = ownerMap.get(targetId.trim());
     if (!rec) {
       return res.status(404).json({ error: 'Integration key record not found.' });
@@ -2572,19 +2975,41 @@ Return a strict JSON object with this exact structure (no markdown fences around
     });
   });
 
-  // Register active webhooks per workspace owner for safe public completion dispatch
+  // Register active webhooks per workspace owner (and optional shared admin aliases) for safe public completion dispatch
   app.post('/api/webhooks/register-owner', async (req, res) => {
-    const { ownerId, webhooks } = req.body || {};
+    const { ownerId, aliasOwnerIds, sharedAdminGroup, webhooks } = req.body || {};
     if (!ownerId || typeof ownerId !== 'string' || !Array.isArray(webhooks)) {
       return res.status(400).json({ error: 'ownerId and webhooks array are required.' });
     }
 
+    const cleanOwnerId = ownerId.trim().slice(0, 128);
+    const scopeIds = new Set<string>([cleanOwnerId]);
+    if (Array.isArray(aliasOwnerIds)) {
+      for (const alias of aliasOwnerIds) {
+        if (typeof alias === 'string' && alias.trim()) {
+          scopeIds.add(alias.trim().slice(0, 128));
+        }
+      }
+    }
+
+    if (sharedAdminGroup) {
+      const canonical = 'shared_admin_workspace';
+      scopeIds.add(canonical);
+      for (const id of scopeIds) {
+        sharedOwnerCanonicalMap.set(id, canonical);
+      }
+    }
+
+    const trackerOwner = sharedAdminGroup ? 'shared_admin_workspace' : cleanOwnerId;
     const validated: RegisteredWebhook[] = [];
-    for (const wh of webhooks.slice(0, 25)) {
+    const seenIds = new Set<string>();
+    for (const wh of webhooks.slice(0, 50)) {
       if (!wh || typeof wh.url !== 'string') continue;
       try {
         await assertSafeExternalUrl(wh.url);
         const webhookId = String(wh.id || '');
+        if (webhookId && seenIds.has(webhookId)) continue;
+        if (webhookId) seenIds.add(webhookId);
         const entry: RegisteredWebhook = {
           id: webhookId,
           name: String(wh.name || 'Webhook'),
@@ -2597,14 +3022,16 @@ Return a strict JSON object with this exact structure (no markdown fences around
         };
         validated.push(entry);
         if (webhookId) {
-          getOrCreateWebhookTracker(ownerId, webhookId);
+          getOrCreateWebhookTracker(trackerOwner, webhookId);
         }
       } catch {
         // Skip unsafe webhook URLs
       }
     }
 
-    ownerWebhookRegistry.set(ownerId, validated);
+    for (const id of scopeIds) {
+      ownerWebhookRegistry.set(id, validated);
+    }
     return res.json({ success: true, count: validated.length });
   });
 
@@ -2615,7 +3042,8 @@ Return a strict JSON object with this exact structure (no markdown fences around
       return res.status(400).json({ error: 'Valid ownerId query parameter is required.' });
     }
 
-    const registered = ownerWebhookRegistry.get(ownerId) || [];
+    const scopeKey = resolveWebhookScopeKey(ownerId);
+    const registered = ownerWebhookRegistry.get(ownerId) || ownerWebhookRegistry.get(scopeKey) || [];
     const quotas = registered.map((wh) => buildWebhookQuotaSnapshot(ownerId, wh));
     const summary = quotas.reduce(
       (acc, q) => {
@@ -2650,7 +3078,8 @@ Return a strict JSON object with this exact structure (no markdown fences around
       return res.status(400).json({ error: 'Valid ownerId is required.' });
     }
 
-    const registered = ownerWebhookRegistry.get(ownerId) || [];
+    const scopeKey = resolveWebhookScopeKey(ownerId);
+    const registered = ownerWebhookRegistry.get(ownerId) || ownerWebhookRegistry.get(scopeKey) || [];
     const targets =
       typeof webhookId === 'string' && webhookId.trim()
         ? registered.filter((w) => w.id === webhookId.trim())
@@ -2660,7 +3089,7 @@ Return a strict JSON object with this exact structure (no markdown fences around
       const key = getWebhookTrackerKey(ownerId, wh.id);
       webhookQuotaRegistry.set(key, {
         webhookId: wh.id,
-        ownerId,
+        ownerId: scopeKey,
         minuteTimestamps: [],
         burstTimestamps: [],
         dailyDateKey: currentUtcDateKey(),
@@ -2728,7 +3157,10 @@ Return a strict JSON object with this exact structure (no markdown fences around
     if (hasTrackerContext) {
       const cleanOwner = ownerId.trim();
       const cleanWebhookId = webhookId.trim();
-      const registered = ownerWebhookRegistry.get(cleanOwner) || [];
+      const registered =
+        ownerWebhookRegistry.get(cleanOwner) ||
+        ownerWebhookRegistry.get(resolveWebhookScopeKey(cleanOwner)) ||
+        [];
       const existingWh = registered.find((w) => w.id === cleanWebhookId);
       targetRule = existingWh || {
         id: cleanWebhookId,
@@ -2827,7 +3259,9 @@ Return a strict JSON object with this exact structure (no markdown fences around
       return res.status(400).json({ error: 'surveyOwnerId is required.' });
     }
 
-    const registered = ownerWebhookRegistry.get(surveyOwnerId) || [];
+    const scopeKey = resolveWebhookScopeKey(surveyOwnerId);
+    const registered =
+      ownerWebhookRegistry.get(surveyOwnerId) || ownerWebhookRegistry.get(scopeKey) || [];
     const activeTargets = registered.filter((w) => w.active);
 
     if (activeTargets.length === 0) {

@@ -28,7 +28,7 @@ export function BaulSyncConsoleWidget() {
   const [status, setStatus] = useState<BaulStatus>({
     connected: true,
     target: 'https://www.baul.app',
-    account: 'surveymm92725@gmail.com',
+    account: 'imon247bd@gmail.com & muhaminuli@gmail.com',
     status: 'active',
     lastHeartbeat: new Date().toISOString(),
     packetsSynced: 1248,

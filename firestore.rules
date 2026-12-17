@@ -24,7 +24,10 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isVerifiedUser() && request.auth.token.email == 'imon247bd@gmail.com';
+      return isVerifiedUser() && (
+        request.auth.token.email == 'imon247bd@gmail.com' ||
+        request.auth.token.email == 'muhaminuli@gmail.com'
+      );
     }
 
     function isValidId(id) {
@@ -79,7 +82,7 @@ service cloud.firestore {
         && data.id == webhookId
         && isValidId(data.id)
         && data.ownerId is string
-        && data.ownerId == request.auth.uid
+        && (data.ownerId == request.auth.uid || isAdmin())
         && data.name is string
         && data.name.size() >= 1
         && data.name.size() <= 100
@@ -110,7 +113,7 @@ service cloud.firestore {
         && data.id == sourceId
         && isValidId(data.id)
         && data.ownerId is string
-        && data.ownerId == request.auth.uid
+        && (data.ownerId == request.auth.uid || isAdmin())
         && data.name is string
         && data.name.size() >= 1
         && data.name.size() <= 100
@@ -130,7 +133,7 @@ service cloud.firestore {
         && data.redirectQuotafullUrl.size() <= 500
         && data.callbackUrl is string
         && data.callbackUrl.size() <= 500
-        && data.status in ['active', 'paused']
+        && data.status in ['active', 'paused', 'maintenance']
         && data.notes is string
         && data.notes.size() <= 500
         && data.createdAt is timestamp
@@ -151,7 +154,7 @@ service cloud.firestore {
         && data.id == surveyId
         && isValidId(data.id)
         && data.ownerId is string
-        && data.ownerId == request.auth.uid
+        && (data.ownerId == request.auth.uid || isAdmin())
         && data.title is string
         && data.title.size() >= 1
         && data.title.size() <= 160
@@ -214,6 +217,89 @@ service cloud.firestore {
         && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
+    function isValidRouterKey(data, keyId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'targetId', 'targetName', 'provider', 'endpointUrl',
+          'activeMask', 'activeFingerprint', 'activeHash', 'activeCreatedAt',
+          'graceActive', 'rotatedAt', 'rotatedBy', 'rotationCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'targetId', 'targetName', 'provider', 'endpointUrl',
+          'activeMask', 'activeFingerprint', 'activeHash', 'activeCreatedAt',
+          'graceActive', 'graceMask', 'graceFingerprint', 'graceHash', 'graceExpiresAt',
+          'rotatedAt', 'rotatedBy', 'rotationCount', 'history', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == keyId
+        && isValidId(data.id)
+        && data.ownerId is string
+        && (data.ownerId == request.auth.uid || isAdmin())
+        && data.targetId is string
+        && data.targetId.size() >= 1
+        && data.targetId.size() <= 128
+        && data.targetName is string
+        && data.targetName.size() >= 1
+        && data.targetName.size() <= 160
+        && data.provider is string
+        && data.provider.size() <= 80
+        && data.endpointUrl is string
+        && data.endpointUrl.size() <= 500
+        && data.activeMask is string
+        && data.activeMask.size() <= 80
+        && data.activeFingerprint is string
+        && data.activeFingerprint.size() <= 64
+        && data.activeHash is string
+        && data.activeHash.size() >= 32
+        && data.activeHash.size() <= 128
+        && data.activeCreatedAt is string
+        && data.activeCreatedAt.size() <= 64
+        && data.graceActive is bool
+        && (!('graceMask' in data) || (data.graceMask is string && data.graceMask.size() <= 80))
+        && (!('graceFingerprint' in data) || (data.graceFingerprint is string && data.graceFingerprint.size() <= 64))
+        && (!('graceHash' in data) || (data.graceHash is string && data.graceHash.size() <= 128))
+        && (!('graceExpiresAt' in data) || (data.graceExpiresAt is string && data.graceExpiresAt.size() <= 64))
+        && data.rotatedAt is string
+        && data.rotatedAt.size() <= 64
+        && data.rotatedBy is string
+        && data.rotatedBy.size() <= 200
+        && (data.rotationCount is int || data.rotationCount is float)
+        && data.rotationCount >= 0
+        && data.rotationCount <= 100000
+        && (!('history' in data) || (data.history is list && data.history.size() <= 25 && (data.history.size() == 0 || data.history[0] is map)))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuthorizedDomain(data, domainId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'domain', 'origin', 'label', 'category', 'status', 'addedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'domain', 'origin', 'label', 'category', 'status', 'addedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == domainId
+        && isValidId(data.id)
+        && data.ownerId is string
+        && (data.ownerId == request.auth.uid || isAdmin())
+        && data.domain is string
+        && data.domain.size() >= 3
+        && data.domain.size() <= 200
+        && data.origin is string
+        && data.origin.size() >= 8
+        && data.origin.size() <= 260
+        && data.origin.matches('^https?://.*')
+        && data.label is string
+        && data.label.size() >= 1
+        && data.label.size() <= 120
+        && data.category in ['app_runtime', 'router_partner', 'oauth_origin', 'custom']
+        && data.status in ['authorized', 'revoked']
+        && data.addedBy is string
+        && data.addedBy.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Test Connection Guard ---
     match /test/{docId} {
       allow get: if true;
@@ -271,37 +357,39 @@ service cloud.firestore {
     }
 
     match /webhooks/{webhookId} {
-      allow get: if isValidId(webhookId) && isSignedIn() && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow get: if isValidId(webhookId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isSignedIn()
         && isValidId(webhookId)
         && isValidWebhook(incoming(), webhookId)
+        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time;
       allow update: if isSignedIn()
         && isValidId(webhookId)
         && isValidWebhook(incoming(), webhookId)
-        && existing().ownerId == request.auth.uid
+        && (existing().ownerId == request.auth.uid || isAdmin())
         && incoming().ownerId == existing().ownerId
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'url', 'event', 'active', 'rateLimitMaxPerMinute', 'burstLimit', 'dailyQuotaLimit'
         ]);
-      allow delete: if isSignedIn() && isValidId(webhookId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(webhookId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /dataSources/{sourceId} {
-      allow get: if isValidId(sourceId) && isSignedIn() && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow get: if isValidId(sourceId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isSignedIn()
         && isValidId(sourceId)
         && isValidDataSource(incoming(), sourceId)
+        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isSignedIn()
         && isValidId(sourceId)
         && isValidDataSource(incoming(), sourceId)
-        && existing().ownerId == request.auth.uid
+        && (existing().ownerId == request.auth.uid || isAdmin())
         && incoming().ownerId == existing().ownerId
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
@@ -311,24 +399,26 @@ service cloud.firestore {
           'redirectCompleteUrl', 'redirectTerminateUrl', 'redirectQuotafullUrl',
           'callbackUrl', 'status', 'notes', 'updatedAt'
         ]);
-      allow delete: if isSignedIn() && isValidId(sourceId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(sourceId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /surveys/{surveyId} {
       allow get: if isValidId(surveyId) && (
         existing().status == 'published' ||
+        isAdmin() ||
         (isSignedIn() && existing().ownerId == request.auth.uid)
       );
-      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isSignedIn()
         && isValidId(surveyId)
         && isValidSurvey(incoming(), surveyId)
+        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isSignedIn()
         && isValidId(surveyId)
         && isValidSurvey(incoming(), surveyId)
-        && existing().ownerId == request.auth.uid
+        && (existing().ownerId == request.auth.uid || isAdmin())
         && incoming().ownerId == existing().ownerId
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
@@ -338,15 +428,14 @@ service cloud.firestore {
           'completionMessage', 'redirectUrl', 'externalUrl', 'questions',
           'themeAccentColor', 'themeFont', 'logoUrl', 'updatedAt'
         ]);
-      allow delete: if isSignedIn() && isValidId(surveyId) && existing().ownerId == request.auth.uid;
+      allow delete: if isValidId(surveyId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
 
       match /responses/{responseId} {
         allow get: if isValidId(surveyId)
           && isValidId(responseId)
-          && isSignedIn()
-          && get(/databases/$(database)/documents/surveys/$(surveyId)).data.ownerId == request.auth.uid;
-        allow list: if isSignedIn()
-          && get(/databases/$(database)/documents/surveys/$(surveyId)).data.ownerId == request.auth.uid;
+          && (isAdmin() || (isSignedIn() && get(/databases/$(database)/documents/surveys/$(surveyId)).data.ownerId == request.auth.uid));
+        allow list: if isAdmin() || (isSignedIn()
+          && get(/databases/$(database)/documents/surveys/$(surveyId)).data.ownerId == request.auth.uid);
         allow create: if isValidId(surveyId)
           && isValidId(responseId)
           && isValidResponse(incoming(), surveyId, responseId)
@@ -354,13 +443,13 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/surveys/$(surveyId))
           && incoming().surveyOwnerId == get(/databases/$(database)/documents/surveys/$(surveyId)).data.ownerId
           && (
+            isAdmin() ||
             get(/databases/$(database)/documents/surveys/$(surveyId)).data.status == 'published' ||
             (isSignedIn() && get(/databases/$(database)/documents/surveys/$(surveyId)).data.ownerId == request.auth.uid)
           );
         allow update: if isValidId(surveyId)
           && isValidId(responseId)
-          && isSignedIn()
-          && get(/databases/$(database)/documents/surveys/$(surveyId)).data.ownerId == request.auth.uid
+          && (isAdmin() || (isSignedIn() && get(/databases/$(database)/documents/surveys/$(surveyId)).data.ownerId == request.auth.uid))
           && isValidResponse(incoming(), surveyId, responseId)
           && incoming().id == existing().id
           && incoming().surveyId == existing().surveyId
@@ -370,11 +459,59 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'priority', 'department', 'tags', 'updatedAt'
           ]);
-        allow delete: if isSignedIn()
-          && isValidId(surveyId)
+        allow delete: if isValidId(surveyId)
           && isValidId(responseId)
-          && get(/databases/$(database)/documents/surveys/$(surveyId)).data.ownerId == request.auth.uid;
+          && (isAdmin() || (isSignedIn() && get(/databases/$(database)/documents/surveys/$(surveyId)).data.ownerId == request.auth.uid));
       }
+    }
+
+    match /routerKeys/{keyId} {
+      allow get: if isValidId(keyId) && isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(keyId)
+        && isValidRouterKey(incoming(), keyId)
+        && (incoming().ownerId == request.auth.uid || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(keyId)
+        && isValidRouterKey(incoming(), keyId)
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'targetName', 'provider', 'endpointUrl', 'activeMask', 'activeFingerprint',
+          'activeHash', 'activeCreatedAt', 'graceActive', 'graceMask', 'graceFingerprint',
+          'graceHash', 'graceExpiresAt', 'rotatedAt', 'rotatedBy', 'rotationCount',
+          'history', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(keyId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /authorizedDomains/{domainId} {
+      allow get: if isValidId(domainId) && isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(domainId)
+        && isValidAuthorizedDomain(incoming(), domainId)
+        && (incoming().ownerId == request.auth.uid || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(domainId)
+        && isValidAuthorizedDomain(incoming(), domainId)
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'domain', 'origin', 'label', 'category', 'status', 'addedBy', 'updatedAt'
+        ]);
+      allow delete: if isValidId(domainId) && isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
   }
 }

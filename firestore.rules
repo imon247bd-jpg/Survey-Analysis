@@ -538,16 +538,24 @@ service cloud.firestore {
         && isValidId(keyId)
         && isValidRouterKey(incoming(), keyId)
         && (existing().ownerId == request.auth.uid || isAdmin())
-        && incoming().ownerId == existing().ownerId
+        && (incoming().ownerId == existing().ownerId || isAdmin())
         && incoming().id == existing().id
-        && incoming().createdAt == existing().createdAt
+        && (incoming().createdAt == existing().createdAt || (isAdmin() && (incoming().createdAt is timestamp || incoming().createdAt == request.time)))
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'targetName', 'provider', 'endpointUrl', 'activeMask', 'activeFingerprint',
-          'activeHash', 'activeCreatedAt', 'graceActive', 'graceMask', 'graceFingerprint',
-          'graceHash', 'graceExpiresAt', 'rotatedAt', 'rotatedBy', 'rotationCount',
-          'history', 'updatedAt'
-        ]);
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'targetName', 'provider', 'endpointUrl', 'activeMask', 'activeFingerprint',
+            'activeHash', 'activeCreatedAt', 'graceActive', 'graceMask', 'graceFingerprint',
+            'graceHash', 'graceExpiresAt', 'rotatedAt', 'rotatedBy', 'rotationCount',
+            'history', 'ownerId', 'createdAt', 'updatedAt'
+          ])) ||
+          (!isAdmin() && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly([
+            'targetName', 'provider', 'endpointUrl', 'activeMask', 'activeFingerprint',
+            'activeHash', 'activeCreatedAt', 'graceActive', 'graceMask', 'graceFingerprint',
+            'graceHash', 'graceExpiresAt', 'rotatedAt', 'rotatedBy', 'rotationCount',
+            'history', 'updatedAt'
+          ]))
+        );
       allow delete: if isVerifiedUser() && isValidId(keyId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
@@ -564,13 +572,18 @@ service cloud.firestore {
         && isValidId(domainId)
         && isValidAuthorizedDomain(incoming(), domainId)
         && (existing().ownerId == request.auth.uid || isAdmin())
-        && incoming().ownerId == existing().ownerId
+        && (incoming().ownerId == existing().ownerId || isAdmin())
         && incoming().id == existing().id
-        && incoming().createdAt == existing().createdAt
+        && (incoming().createdAt == existing().createdAt || (isAdmin() && (incoming().createdAt is timestamp || incoming().createdAt == request.time)))
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'domain', 'origin', 'label', 'category', 'status', 'addedBy', 'updatedAt'
-        ]);
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'domain', 'origin', 'label', 'category', 'status', 'addedBy', 'ownerId', 'createdAt', 'updatedAt'
+          ])) ||
+          (!isAdmin() && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly([
+            'domain', 'origin', 'label', 'category', 'status', 'addedBy', 'updatedAt'
+          ]))
+        );
       allow delete: if isValidId(domainId) && isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 

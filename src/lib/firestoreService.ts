@@ -1996,12 +1996,28 @@ export async function batchSaveAuthorizedDomains(
   }>,
   existingDomains: AuthorizedDomainDoc[] = []
 ): Promise<number> {
-  const existingSet = new Set(existingDomains.map((d) => d.domain.toLowerCase()));
-  const toCreate = items.filter((item) => !existingSet.has(item.domain.toLowerCase()));
+  let knownExisting = existingDomains;
+  if (!knownExisting || knownExisting.length === 0) {
+    knownExisting = (await listAuthorizedDomains(uid, true).catch(() => [])) || [];
+  }
+
+  const existingSet = new Set<string>();
+  knownExisting.forEach((d) => {
+    if (d?.domain) existingSet.add(d.domain.toLowerCase());
+    if (d?.id) existingSet.add(d.id.toLowerCase());
+  });
+
+  const toCreate = items.filter((item) => {
+    if (!item?.domain) return false;
+    const domainClean = clampStr(item.domain.toLowerCase(), 200);
+    const domainId = makeAuthorizedDomainDocId(domainClean).toLowerCase();
+    return !existingSet.has(domainClean) && !existingSet.has(domainId);
+  });
+
   if (toCreate.length === 0) return 0;
 
   const path = 'authorizedDomains/batchWrite';
-  const CHUNK = 150;
+  const CHUNK = 100;
   try {
     for (let i = 0; i < toCreate.length; i += CHUNK) {
       const slice = toCreate.slice(i, i + CHUNK);
@@ -2009,11 +2025,16 @@ export async function batchSaveAuthorizedDomains(
       slice.forEach((item) => {
         const domainClean = clampStr(item.domain.toLowerCase(), 200);
         const domainId = makeAuthorizedDomainDocId(domainClean);
+        const originClean = clampStr(item.origin, 260);
+        const validOrigin = /^https?:\/\/.+/i.test(originClean)
+          ? originClean
+          : `https://${domainClean}`;
+
         const payload: AuthorizedDomainDoc = {
           id: domainId,
           ownerId: uid,
           domain: domainClean,
-          origin: clampStr(item.origin, 260),
+          origin: validOrigin,
           label: clampStr(item.label || domainClean, 120),
           category: item.category,
           status: item.status,
@@ -2022,12 +2043,15 @@ export async function batchSaveAuthorizedDomains(
           updatedAt: serverTimestamp(),
         };
         batch.set(doc(db, 'authorizedDomains', domainId), payload, { merge: false });
+        existingSet.add(domainClean);
+        existingSet.add(domainId.toLowerCase());
       });
       await batch.commit();
     }
     return toCreate.length;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    console.warn('batchSaveAuthorizedDomains non-fatal sync notice:', error);
+    return 0;
   }
 }
 

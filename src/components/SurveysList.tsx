@@ -119,6 +119,11 @@ export function SurveysList({
   const [embedModalSurvey, setEmbedModalSurvey] = useState<SurveyDoc | null>(null);
   const [embedWidth, setEmbedWidth] = useState('100%');
   const [embedHeight, setEmbedHeight] = useState('650px');
+  const [embedOrigin, setEmbedOrigin] = useState(
+    typeof window !== 'undefined' ? window.location.origin : ''
+  );
+  const [embedBrand, setEmbedBrand] = useState('');
+  const [embedCompactMode, setEmbedCompactMode] = useState(true);
 
   // Auto-Completer Modal State
   const [completerSurvey, setCompleterSurvey] = useState<SurveyDoc | null>(null);
@@ -181,8 +186,13 @@ export function SurveysList({
     );
   }
 
+  const cleanEmbedOrigin = (embedOrigin || window.location.origin).replace(/\/+$/, '');
+  const embedBrandQuery = embedBrand.trim()
+    ? `&brand=${encodeURIComponent(embedBrand.trim())}`
+    : '';
+  const embedModeQuery = embedCompactMode ? '&embed=1' : '';
   const embedSnippet = embedModalSurvey
-    ? `<iframe src="${window.location.origin}/?survey=${embedModalSurvey.id}" width="${embedWidth}" height="${embedHeight}" frameborder="0" style="border:none;max-width:900px;margin:0 auto;display:block;border-radius:12px;box-shadow:0 4px 12px rgba(0,0,0,0.08);" title="${embedModalSurvey.title.replace(/"/g, '&quot;')}"></iframe>`
+    ? `<iframe src="${cleanEmbedOrigin}/?survey=${embedModalSurvey.id}${embedModeQuery}${embedBrandQuery}" width="${embedWidth}" height="${embedHeight}" frameborder="0" style="border:none;max-width:900px;margin:0 auto;display:block;border-radius:12px;box-shadow:0 4px 12px rgba(0,0,0,0.08);" title="${embedModalSurvey.title.replace(/"/g, '&quot;')}"></iframe>`
     : '';
 
   const isAdmin =
@@ -252,7 +262,7 @@ export function SurveysList({
       {isAdmin && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-12">
-            <LiveActivityTicker />
+            <LiveActivityTicker surveys={surveys} dataSources={dataSources} />
           </div>
           <div className="lg:col-span-12">
             <BaulSyncConsoleWidget />
@@ -798,7 +808,32 @@ export function SurveysList({
               Copy and paste this HTML iframe snippet into any web page or blog to render the live survey seamlessly.
             </p>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Custom Domain Origin
+                </label>
+                <input
+                  type="url"
+                  value={embedOrigin}
+                  onChange={(e) => setEmbedOrigin(e.target.value)}
+                  placeholder="https://surveys.yourdomain.com"
+                  className="w-full px-3 py-1.5 text-xs border border-slate-200 rounded-md font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Custom Header Brand (Optional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={60}
+                  value={embedBrand}
+                  onChange={(e) => setEmbedBrand(e.target.value)}
+                  placeholder="e.g., Research Panel"
+                  className="w-full px-3 py-1.5 text-xs border border-slate-200 rounded-md"
+                />
+              </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
                   Width
@@ -822,6 +857,16 @@ export function SurveysList({
                 />
               </div>
             </div>
+
+            <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={embedCompactMode}
+                onChange={(e) => setEmbedCompactMode(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              <span>Compact frameless iframe mode (&amp;embed=1)</span>
+            </label>
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">

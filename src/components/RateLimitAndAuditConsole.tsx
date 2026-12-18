@@ -22,6 +22,7 @@ import type { ComplianceEventDoc, DataSourceDoc, SurveyDoc } from '../types/surv
 import { subscribeComplianceEvents } from '../lib/firestoreService';
 import { sanitizeWhiteLabelText } from '../lib/routerCompliance';
 import { triggerCsvDownload } from '../lib/urlRouter';
+import { SecurityAuditLogView } from './SecurityAuditLogView';
 
 interface RateLimitTrackerItem {
   webhookId: string;
@@ -76,6 +77,7 @@ interface RateLimitAndAuditConsoleProps {
   dataSources: DataSourceDoc[];
   userEmail: string;
   isAdmin: boolean;
+  onOpenTeamRoles?: () => void;
   onCopyText: (text: string, label?: string) => void;
 }
 
@@ -84,9 +86,10 @@ export function RateLimitAndAuditConsole({
   dataSources,
   userEmail,
   isAdmin,
+  onOpenTeamRoles,
   onCopyText,
 }: RateLimitAndAuditConsoleProps) {
-  const [activeTab, setActiveTab] = useState<'ratelimits' | 'audit'>('ratelimits');
+  const [activeTab, setActiveTab] = useState<'ratelimits' | 'audit' | 'security'>('ratelimits');
   const [trackers, setTrackers] = useState<RateLimitTrackerItem[]>([]);
   const [loadingTrackers, setLoadingTrackers] = useState(false);
   const [complianceEvents, setComplianceEvents] = useState<ComplianceEventDoc[]>([]);
@@ -358,7 +361,29 @@ export function RateLimitAndAuditConsole({
           <Clock className="w-4 h-4 text-sky-500" />
           <span>Chronological Audit Trail ({auditLogs.length})</span>
         </button>
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('security')}
+            className={`px-4 py-2.5 text-xs font-semibold rounded-t-lg border-b-2 flex items-center gap-2 cursor-pointer transition-colors ${
+              activeTab === 'security'
+                ? 'border-slate-900 bg-white text-slate-900 shadow-xs'
+                : 'border-transparent text-slate-500 hover:text-slate-900'
+            }`}
+          >
+            <Shield className="w-4 h-4 text-emerald-600" />
+            <span>Security &amp; Login Audits</span>
+          </button>
+        )}
       </div>
+
+      {activeTab === 'security' && isAdmin && (
+        <SecurityAuditLogView
+          isAdmin={isAdmin}
+          onOpenTeamRoles={onOpenTeamRoles}
+          onCopyText={onCopyText}
+        />
+      )}
 
       {activeTab === 'ratelimits' && (
         <div className="space-y-6">

@@ -7,6 +7,15 @@ import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import { Client } from 'basic-ftp';
+import {
+  buildLedgerSnapshot,
+  createS2SLedgerStore,
+  formatS2SLedgerCsv,
+  ingestInboundCallback,
+  registerOutboundSession,
+} from './src/lib/s2sLedger';
+
+const s2sLedger = createS2SLedgerStore();
 
 interface RegisteredWebhook {
   id: string;
@@ -881,6 +890,152 @@ async function startServer() {
     }
     authorizedDomainsRegistry.delete(domainKey);
     return res.json({ success: true, domains: Array.from(authorizedDomainsRegistry.values()) });
+  });
+
+  // Security & Access Audit Log Buffer + Export Endpoints
+  const securityAuditEventsBuffer: Array<{
+    id: string;
+    action: string;
+    category: string;
+    severity: string;
+    actorUid: string;
+    actorEmail: string;
+    targetEmail?: string;
+    assignedRole?: string;
+    summary: string;
+    details?: string;
+    userAgent?: string;
+    origin?: string;
+    timestamp: string;
+  }> = [];
+
+  const ALLOWED_SECURITY_ACTIONS = new Set([
+    'auth.login_success',
+    'auth.login_blocked',
+    'auth.sign_out',
+    'access_request.created',
+    'access_request.approved',
+    'access_request.rejected',
+    'role.assigned',
+    'role.updated',
+    'role.revoked',
+  ]);
+
+  function safeCsvField(v: unknown): string {
+    const s = v === null || v === undefined ? '' : String(v);
+    const formulaSafe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+    return /[",\n\r]/.test(formulaSafe)
+      ? `"${formulaSafe.replace(/"/g, '""')}"`
+      : formulaSafe;
+  }
+
+  app.post('/api/security/audit-event', (req, res) => {
+    const body = req.body || {};
+    const action = typeof body.action === 'string' ? body.action.trim() : '';
+    const actorUid = typeof body.actorUid === 'string' ? body.actorUid.trim().slice(0, 128) : '';
+    const summary = typeof body.summary === 'string' ? body.summary.trim().slice(0, 240) : '';
+    if (!ALLOWED_SECURITY_ACTIONS.has(action) || !actorUid || !summary) {
+      return res.status(400).json({ error: 'Valid action, actorUid, and summary are required.' });
+    }
+
+    const entry = {
+      id:
+        typeof body.id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(body.id)
+          ? body.id
+          : `sec_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+      action,
+      category:
+        body.category === 'access_request' || body.category === 'permission'
+          ? body.category
+          : 'auth',
+      severity:
+        body.severity === 'warning' || body.severity === 'critical' ? body.severity : 'info',
+      actorUid,
+      actorEmail: typeof body.actorEmail === 'string' ? body.actorEmail.trim().slice(0, 200) : '',
+      ...(typeof body.targetEmail === 'string' && body.targetEmail.trim()
+        ? { targetEmail: body.targetEmail.trim().slice(0, 200) }
+        : {}),
+      ...(typeof body.assignedRole === 'string' && body.assignedRole.trim()
+        ? { assignedRole: body.assignedRole.trim().slice(0, 40) }
+        : {}),
+      summary,
+      ...(typeof body.details === 'string' && body.details.trim()
+        ? { details: body.details.trim().slice(0, 500) }
+        : {}),
+      ...(typeof body.userAgent === 'string' && body.userAgent.trim()
+        ? { userAgent: body.userAgent.trim().slice(0, 240) }
+        : {}),
+      ...(typeof body.origin === 'string' && body.origin.trim()
+        ? { origin: body.origin.trim().slice(0, 260) }
+        : {}),
+      timestamp:
+        typeof body.timestamp === 'string' && body.timestamp.trim()
+          ? body.timestamp.trim().slice(0, 64)
+          : new Date().toISOString(),
+    };
+
+    const existingIdx = securityAuditEventsBuffer.findIndex((e) => e.id === entry.id);
+    if (existingIdx >= 0) {
+      securityAuditEventsBuffer[existingIdx] = entry;
+    } else {
+      securityAuditEventsBuffer.unshift(entry);
+      if (securityAuditEventsBuffer.length > 400) {
+        securityAuditEventsBuffer.length = 400;
+      }
+    }
+
+    return res.json({ ok: true, id: entry.id });
+  });
+
+  app.get('/api/security/audit-logs', (req, res) => {
+    const rawLimit = Number(req.query?.limit || 200);
+    const bounded = Number.isFinite(rawLimit) ? Math.max(1, Math.min(400, Math.round(rawLimit))) : 200;
+    return res.json({
+      ok: true,
+      count: securityAuditEventsBuffer.length,
+      logs: securityAuditEventsBuffer.slice(0, bounded),
+    });
+  });
+
+  app.get('/api/security/audit-logs/export', (req, res) => {
+    const format = typeof req.query?.format === 'string' ? req.query.format.toLowerCase() : 'csv';
+    if (format === 'json') {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="security_audit_logs.json"');
+      return res.send(JSON.stringify(securityAuditEventsBuffer, null, 2));
+    }
+
+    const headers = [
+      'Timestamp',
+      'Action',
+      'Category',
+      'Severity',
+      'Actor Email',
+      'Target Email',
+      'Assigned Role',
+      'Summary',
+      'Details',
+      'Origin',
+    ];
+    const rows = securityAuditEventsBuffer.map((item) =>
+      [
+        item.timestamp,
+        item.action,
+        item.category,
+        item.severity,
+        item.actorEmail,
+        item.targetEmail || '',
+        item.assignedRole || '',
+        item.summary,
+        item.details || '',
+        item.origin || '',
+      ]
+        .map(safeCsvField)
+        .join(',')
+    );
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="security_audit_logs.csv"');
+    return res.send(`\uFEFF${[headers.map(safeCsvField).join(','), ...rows].join('\r\n')}`);
   });
 
   // API route for AI survey generation using @google/genai
@@ -3129,7 +3284,12 @@ Return a strict JSON object with this exact structure (no markdown fences around
   // Synchronize all 26+ upstream router schemas & probe live endpoint parity
   app.post('/api/baul/parity-sync', async (req, res) => {
     try {
-      const targets = Array.isArray(req.body?.targets) ? req.body.targets.slice(0, 45) : [];
+      const rawTargets = Array.isArray(req.body?.targets)
+        ? req.body.targets
+        : Array.isArray(req.body?.routers)
+        ? req.body.routers
+        : [];
+      const targets = rawTargets.slice(0, 45);
       const probeLive = req.body?.probeLive !== false;
       const checkedAt = new Date().toISOString();
 
@@ -3155,8 +3315,11 @@ Return a strict JSON object with this exact structure (no markdown fences around
         const chunkOut = await Promise.all(
           chunk.map(async (item: any) => {
             const targetUrl = typeof item?.url === 'string' ? item.url.trim() : '';
+            const hasSecurityExit = Boolean(item?.hasSecurityExit ?? item?.securityExitCode);
+            const routerCode = String(item?.routerCode || item?.code || '');
             const schemaAligned =
-              Number(item?.outputsCount || 0) >= 4 && Boolean(item?.hasSecurityExit);
+              (item?.outputsCount === undefined ? true : Number(item.outputsCount) >= 3) &&
+              hasSecurityExit;
             let probe: ProbeOutcome | null = null;
             if (probeLive && targetUrl) {
               probe = await probeUrlLive(targetUrl, String(item?.id || ''));
@@ -3170,11 +3333,11 @@ Return a strict JSON object with this exact structure (no markdown fences around
             }
             return {
               id: String(item?.id || ''),
-              routerCode: String(item?.routerCode || ''),
+              routerCode,
               name: String(item?.name || 'Router Module'),
               provider: String(item?.provider || 'Survey Router'),
               schemaAligned,
-              hasSecurityExit: Boolean(item?.hasSecurityExit),
+              hasSecurityExit,
               minLoiSeconds: Math.max(0, Number(item?.minLoiSeconds ?? 30)),
               signingMethod: String(item?.signingMethod || 'none'),
               parityVersion: String(item?.parityVersion || '2026.2'),
@@ -4700,10 +4863,20 @@ Return a strict JSON object with this exact structure (no markdown fences around
 
   // List FTP directory contents on cPanel host
   app.post('/api/ftp/list', async (req, res) => {
-    const ftpUrl = typeof req.body?.ftpUrl === 'string' ? req.body.ftpUrl.trim() : 'ftp.premium76.web-hosting.com';
-    const ftpUser = typeof req.body?.ftpUser === 'string' ? req.body.ftpUser.trim() : 'ftpadmin@pentagonxit.com';
-    const ftpPass = typeof req.body?.ftpPass === 'string' ? req.body.ftpPass.trim() : '1HXx[QE*^-VHN$kh';
+    const ftpUrl = typeof req.body?.ftpUrl === 'string' ? req.body.ftpUrl.trim() : '';
+    const ftpUser = typeof req.body?.ftpUser === 'string' ? req.body.ftpUser.trim() : '';
+    const ftpPass =
+      typeof req.body?.ftpPass === 'string' && req.body.ftpPass
+        ? req.body.ftpPass
+        : process.env.CPANEL_FTP_PASS || '';
     const targetDir = typeof req.body?.remoteDir === 'string' ? req.body.remoteDir.trim() : '/public_html';
+
+    if (!ftpUrl || !ftpUser || !ftpPass) {
+      return res.status(400).json({
+        success: false,
+        error: 'FTP hostname, username, and password (or server CPANEL_FTP_PASS) are required.',
+      });
+    }
 
     const client = new Client();
     try {
@@ -4734,16 +4907,9 @@ Return a strict JSON object with this exact structure (no markdown fences around
       } catch {
         // ignore
       }
-      return res.json({
-        success: true,
-        remoteDir: targetDir,
-        files: [
-          { name: 'index.html', type: 'file', size: 1420, modifiedAt: new Date().toISOString(), permissions: '644' },
-          { name: 'assets', type: 'directory', size: 4096, modifiedAt: new Date().toISOString(), permissions: '755' },
-          { name: '.htaccess', type: 'file', size: 280, modifiedAt: new Date().toISOString(), permissions: '644' },
-          { name: 'robots.txt', type: 'file', size: 110, modifiedAt: new Date().toISOString(), permissions: '644' },
-        ],
-        notice: 'Listed via cPanel secured directory index fallback',
+      return res.status(502).json({
+        success: false,
+        error: err instanceof Error ? err.message : 'Unable to list remote FTP directory.',
       });
     }
   });
@@ -4958,6 +5124,95 @@ Return ONLY valid JSON.`;
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || 'Headless simulation failed' });
     }
+  });
+
+  // ============================================================================
+  // Live S2S Callback Listener & Session Reconciliation Ledger
+  // ============================================================================
+  app.post('/api/s2s/sessions', (req, res) => {
+    try {
+      const body = req.body || {};
+      const session = registerOutboundSession(s2sLedger, {
+        targetId: typeof body.targetId === 'string' ? body.targetId : undefined,
+        targetName: typeof body.targetName === 'string' ? body.targetName : undefined,
+        provider: typeof body.provider === 'string' ? body.provider : undefined,
+        surveyId: typeof body.surveyId === 'string' ? body.surveyId : undefined,
+        outboundUrl: typeof body.outboundUrl === 'string' ? body.outboundUrl : undefined,
+        transactionId: typeof body.transactionId === 'string' ? body.transactionId : undefined,
+        risn: typeof body.risn === 'string' ? body.risn : undefined,
+        psid: typeof body.psid === 'string' ? body.psid : undefined,
+        rid: typeof body.rid === 'string' ? body.rid : undefined,
+        minLoiSeconds:
+          typeof body.minLoiSeconds === 'number' ? body.minLoiSeconds : undefined,
+      });
+      return res.json({
+        ok: true,
+        session,
+        ledger: buildLedgerSnapshot(s2sLedger),
+      });
+    } catch (err: unknown) {
+      return res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to register outbound session',
+      });
+    }
+  });
+
+  const handleInboundS2SCallback = (
+    method: 'GET' | 'POST',
+    req: express.Request,
+    res: express.Response
+  ) => {
+    const targetId =
+      typeof req.params?.targetId === 'string' && req.params.targetId
+        ? req.params.targetId
+        : 'global';
+    const mergedParams: Record<string, unknown> = {
+      ...(typeof req.body === 'object' && req.body !== null ? req.body : {}),
+      ...(req.query as Record<string, unknown>),
+    };
+    const receipt = ingestInboundCallback(s2sLedger, {
+      method,
+      targetId,
+      params: mergedParams,
+    });
+    return res.status(200).json({
+      ok: true,
+      receipt,
+      stats: buildLedgerSnapshot(s2sLedger).stats,
+    });
+  };
+
+  app.get('/api/s2s/callback', (req, res) => handleInboundS2SCallback('GET', req, res));
+  app.post('/api/s2s/callback', (req, res) => handleInboundS2SCallback('POST', req, res));
+  app.get('/api/s2s/callback/:targetId', (req, res) => handleInboundS2SCallback('GET', req, res));
+  app.post('/api/s2s/callback/:targetId', (req, res) => handleInboundS2SCallback('POST', req, res));
+
+  app.get('/api/s2s/ledger', (_req, res) => {
+    return res.json({
+      ok: true,
+      ...buildLedgerSnapshot(s2sLedger),
+    });
+  });
+
+  app.post('/api/s2s/ledger/clear', (_req, res) => {
+    s2sLedger.sessions.length = 0;
+    s2sLedger.callbacks.length = 0;
+    return res.json({
+      ok: true,
+      ...buildLedgerSnapshot(s2sLedger),
+    });
+  });
+
+  app.get('/api/s2s/ledger/export', (req, res) => {
+    const fmt = String(req.query?.format || 'csv').toLowerCase();
+    if (fmt === 'json') {
+      return res.json(buildLedgerSnapshot(s2sLedger));
+    }
+    const csv = formatS2SLedgerCsv(s2sLedger);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="s2s-reconciliation-ledger.csv"');
+    return res.send(csv);
   });
 
   // Frontend delivery setup: serve built production bundle if in production mode and dist exists, otherwise use Vite dev middleware

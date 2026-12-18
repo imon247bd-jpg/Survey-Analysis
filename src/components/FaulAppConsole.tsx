@@ -66,10 +66,12 @@ import type {
   DataSourceDoc,
   DataSourceStatus,
   ProviderType,
+  RouterAccessMode,
   UserRole,
   WorkspaceTab,
 } from '../types/survey';
 import type { BaulRouterItem, RouterCapabilityMode } from '../types/jumper';
+import { filterRoutersByAccess } from '../lib/accessPolicy';
 import { BAUL_ROUTER_MODULES } from '../data/baulRoutersData';
 import {
   getModulesForRouter,
@@ -98,6 +100,8 @@ import { BulkActionBar } from './BulkActionBar';
 import { GeminiChatWidget } from './GeminiChatWidget';
 import { LookIntoBaulModal } from './LookIntoBaulModal';
 import { ParamsMethodsGeneratorModal } from './ParamsMethodsGeneratorModal';
+import { S2SLedgerPanel } from './S2SLedgerPanel';
+import { BatchUrlExtractorPanel } from './BatchUrlExtractorPanel';
 import type { BaulLookupFinding, BaulLookupFilters } from '../lib/baulLookupEngine';
 import {
   CORE_METHOD_TOGGLES,
@@ -178,6 +182,9 @@ interface FaulAppConsoleProps {
   user: User;
   userRole: UserRole;
   isAdmin: boolean;
+  routerAccessMode?: RouterAccessMode;
+  allowedRouterIds?: string[];
+  accessExpiresAt?: string;
   userDataSources: DataSourceDoc[];
   onSwitchWorkspaceTab: (
     tab: WorkspaceTab,
@@ -283,6 +290,9 @@ const CORE_EXTENDED_IDS = new Set([
 export function FaulAppConsole({
   user,
   isAdmin,
+  routerAccessMode = 'all',
+  allowedRouterIds = [],
+  accessExpiresAt = '',
   userDataSources,
   onSwitchWorkspaceTab,
   onSaveDataSource,
@@ -299,13 +309,16 @@ export function FaulAppConsole({
 }: FaulAppConsoleProps) {
   const directoryBrand = isAdmin ? 'baul.app' : 'SurveyDB-01';
   const appBrandLabel = isAdmin ? 'FAUL.APP' : 'SurveyDB-01';
-  const visibleRouters = useMemo(
-    () =>
+  const visibleRouters = useMemo(() => {
+    const base = isAdmin
+      ? BAUL_ROUTER_MODULES
+      : BAUL_ROUTER_MODULES.filter((r) => r.id !== 'baul_inicio');
+    return filterRoutersByAccess(
+      base,
+      { routerAccessMode, allowedRouterIds },
       isAdmin
-        ? BAUL_ROUTER_MODULES
-        : BAUL_ROUTER_MODULES.filter((r) => r.id !== 'baul_inicio'),
-    [isAdmin]
-  );
+    );
+  }, [isAdmin, routerAccessMode, allowedRouterIds]);
 
   // Preferences persisted in localStorage
   const [defaultStartView, setDefaultStartView] = useState<'workspace' | 'modules'>(() => {
@@ -324,14 +337,20 @@ export function FaulAppConsole({
     }
   });
 
-  const [viewMode, setViewMode] = useState<'workspace' | 'modules'>(defaultStartView);
+  const [viewMode, setViewMode] = useState<'workspace' | 'modules' | 's2s_ledger' | 'batch_extract'>(defaultStartView);
 
   const defaultCint = useMemo(
-    () => visibleRouters.find((r) => r.id === 'baul_cint') || visibleRouters[1] || BAUL_ROUTER_MODULES[1],
+    () => visibleRouters.find((r) => r.id === 'baul_cint') || visibleRouters[0] || BAUL_ROUTER_MODULES[1],
     [visibleRouters]
   );
 
   const [selectedRouter, setSelectedRouter] = useState<BaulRouterItem>(defaultCint);
+
+  useEffect(() => {
+    if (!isAdmin && visibleRouters.length > 0 && !visibleRouters.some((r) => r.id === selectedRouter.id)) {
+      setSelectedRouter(visibleRouters[0]);
+    }
+  }, [isAdmin, visibleRouters, selectedRouter.id]);
 
   // Hydrate synced custom jumpers / module overrides stored in Firestore dataSources
   const customModulesByRouter = useMemo(
@@ -727,6 +746,9 @@ export function FaulAppConsole({
       setRouterMenuOpen(false);
       return;
     }
+    if (!isAdmin && !visibleRouters.some((r) => r.id === router.id)) {
+      return;
+    }
 
     setSelectedRouter(router);
     setViewMode('workspace');
@@ -828,9 +850,14 @@ export function FaulAppConsole({
       const payloadRouters = BAUL_ROUTER_MODULES.filter((r) => r.id !== 'baul_inicio').map((r) => ({
         id: r.id,
         code: r.routerCode || r.id,
+        routerCode: r.routerCode || r.id,
+        name: r.name,
+        provider: r.provider,
+        url: r.baulModuleUrl || r.baseUrl,
         minLoiSeconds: r.minLoiSeconds ?? 45,
         signingMethod: r.signingMethod ?? 'none',
         securityExitCode: r.securityExitCode ?? '30',
+        hasSecurityExit: Boolean(r.securityExitCode ?? '30'),
         s2sSupported: Boolean(r.s2sSupported),
         parityVersion: r.parityVersion ?? '2026.2',
         outputsCount: r.outputs.length,
@@ -839,6 +866,7 @@ export function FaulAppConsole({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          targets: payloadRouters,
           routers: payloadRouters,
           triggeredBy: user.email || user.uid,
         }),
@@ -1594,7 +1622,7 @@ export function FaulAppConsole({
       }}
     >
       {/* TOP BAR */}
-      <header className="sticky top-0 z-40 h-14 px-4 sm:px-6 border-b border-slate-800/80 bg-[#080d1a]/90 backdrop-blur-md flex items-center justify-between gap-4">
+      <header className="sticky top-0 z-40 h-14 px-4 sm:px-6 border-b border-slate-800/80 bg-[#080d1a]/95 backdrop-blur-md flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
@@ -1612,24 +1640,62 @@ export function FaulAppConsole({
             </span>
           </button>
 
-          <div className="flex items-center gap-2 text-xs text-slate-400 min-w-0">
-            <span className="text-slate-600">/</span>
-            {viewMode === 'modules' ? (
-              <span className="font-semibold text-slate-200 truncate">AVAILABLE MODULES</span>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setViewMode('modules')}
-                  className="font-semibold text-slate-300 hover:text-white transition-colors truncate cursor-pointer"
-                >
-                  {routerTitle}
-                </button>
-                <span className="text-slate-600">/</span>
-                <span className="font-medium text-slate-200 truncate">{activeModule.name}</span>
-              </>
-            )}
-          </div>
+          {/* Primary FAUL Mode Switcher */}
+          <nav className="hidden md:flex items-center gap-1 p-1 rounded-lg bg-[#0d1426] border border-slate-800/90" aria-label="FAUL console modes">
+            <button
+              type="button"
+              onClick={() => setViewMode('modules')}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                viewMode === 'modules'
+                  ? 'bg-slate-800 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Modules
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('workspace')}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                viewMode === 'workspace'
+                  ? 'bg-slate-800 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Workspace
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('s2s_ledger')}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                viewMode === 's2s_ledger'
+                  ? 'bg-emerald-600/25 text-emerald-200 border border-emerald-500/35'
+                  : 'text-slate-400 hover:text-emerald-300'
+              }`}
+            >
+              Live S2S Ledger
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('batch_extract')}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                viewMode === 'batch_extract'
+                  ? 'bg-violet-600/25 text-violet-200 border border-violet-500/35'
+                  : 'text-slate-400 hover:text-violet-300'
+              }`}
+            >
+              Batch Extractor
+            </button>
+          </nav>
+
+          {!isAdmin && (
+            <span className="hidden xl:inline-flex items-center px-2 py-0.5 rounded border border-slate-800 bg-[#0d1426] font-mono text-[10px] text-slate-300">
+              {routerAccessMode === 'restricted'
+                ? `Scope: ${visibleRouters.length} Permitted Router${visibleRouters.length === 1 ? '' : 's'}`
+                : `Scope: All FAUL Routers`}
+              {accessExpiresAt ? ` · Exp ${accessExpiresAt.slice(0, 10)}` : ''}
+            </span>
+          )}
         </div>
 
         {/* Right Header Controls */}
@@ -1679,152 +1745,175 @@ export function FaulAppConsole({
             </span>
           </button>
 
-          {/* Switch to SaaS Workspace Views */}
-          <div ref={workspaceMenuRef} className="relative">
-            <button
-              type="button"
-              onClick={() => setWorkspaceMenuOpen((p) => !p)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900/90 border border-slate-800 text-slate-300 hover:text-white hover:border-slate-700 transition-colors cursor-pointer"
-            >
-              <LayoutGrid className="w-3.5 h-3.5 text-emerald-400" />
-              <span className="hidden md:inline">Studio Tools</span>
-              <ChevronDown className="w-3 h-3 text-slate-500" />
-            </button>
+          {/* Switch to SaaS Workspace Views (Admin Only) */}
+          {isAdmin ? (
+            <div ref={workspaceMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setWorkspaceMenuOpen((p) => !p)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900/90 border border-slate-800 text-slate-300 hover:text-white hover:border-slate-700 transition-colors cursor-pointer"
+              >
+                <LayoutGrid className="w-3.5 h-3.5 text-emerald-400" />
+                <span className="hidden md:inline">Studio Tools</span>
+                <ChevronDown className="w-3 h-3 text-slate-500" />
+              </button>
 
-            {workspaceMenuOpen && (
-              <div className="absolute right-0 mt-2 w-60 rounded-xl bg-[#101626] border border-slate-800 shadow-2xl py-1.5 z-50">
-                <div className="px-3 py-1.5 text-[10px] font-mono uppercase tracking-wider text-slate-500">
-                  Switch Workspace
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWorkspaceMenuOpen(false);
-                    onSwitchWorkspaceTab('surveys');
-                  }}
-                  className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
-                >
-                  <span>Surveys &amp; Builder</span>
-                  <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWorkspaceMenuOpen(false);
-                    onSwitchWorkspaceTab('sources');
-                  }}
-                  className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
-                >
-                  <span>Data Sources ({userDataSources.length})</span>
-                  <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWorkspaceMenuOpen(false);
-                    onSwitchWorkspaceTab('jumpers', 'bulk_dispatch');
-                  }}
-                  className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
-                >
-                  <span>Bulk RID Simulator &amp; CSV</span>
-                  <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWorkspaceMenuOpen(false);
-                    onSwitchWorkspaceTab('jumper_studio');
-                  }}
-                  className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
-                >
-                  <span>Interactive Jumper Studio</span>
-                  <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWorkspaceMenuOpen(false);
-                    onSwitchWorkspaceTab('analytics');
-                  }}
-                  className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
-                >
-                  <span>Analytics &amp; Export</span>
-                  <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWorkspaceMenuOpen(false);
-                    onSwitchWorkspaceTab('ratelimits' as WorkspaceTab);
-                  }}
-                  className="w-full px-3 py-2 text-left text-xs text-amber-300 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
-                >
-                  <span>Rate Limits &amp; Audit Logs</span>
-                  <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWorkspaceMenuOpen(false);
-                    onSwitchWorkspaceTab('ai_chat');
-                  }}
-                  className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
-                >
-                  <span>AI Assistant</span>
-                  <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
-                </button>
-                <div className="my-1 border-t border-slate-800" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWorkspaceMenuOpen(false);
-                    onOpenWebhooks();
-                  }}
-                  className="w-full px-3 py-2 text-left text-xs text-slate-300 hover:bg-slate-800/70 cursor-pointer"
-                >
-                  Webhooks &amp; Slack
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWorkspaceMenuOpen(false);
-                    onOpenTeamRoles();
-                  }}
-                  className="w-full px-3 py-2 text-left text-xs text-slate-300 hover:bg-slate-800/70 cursor-pointer"
-                >
-                  Team &amp; Permissions
-                </button>
-                {onOpenCloudHosting && (
+              {workspaceMenuOpen && (
+                <div className="absolute right-0 mt-2 w-60 rounded-xl bg-[#101626] border border-slate-800 shadow-2xl py-1.5 z-50">
+                  <div className="px-3 py-1.5 text-[10px] font-mono uppercase tracking-wider text-slate-500">
+                    Switch Workspace
+                  </div>
                   <button
                     type="button"
                     onClick={() => {
                       setWorkspaceMenuOpen(false);
-                      onOpenCloudHosting();
+                      onSwitchWorkspaceTab('surveys');
                     }}
-                    className="w-full px-3 py-2 text-left text-xs text-sky-300 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
+                    className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
                   >
-                    <span>Cloud Hosting &amp; Deploy</span>
-                    {hostingConnectionsCount > 0 && (
-                      <span className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-emerald-500/20 text-emerald-300">
-                        {hostingConnectionsCount}
-                      </span>
-                    )}
+                    <span>Surveys &amp; Builder</span>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWorkspaceMenuOpen(false);
-                    onSignOut();
-                  }}
-                  className="w-full px-3 py-2 text-left text-xs text-rose-400 hover:bg-rose-500/10 flex items-center gap-2 cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>Sign Out</span>
-                </button>
-              </div>
-            )}
-          </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWorkspaceMenuOpen(false);
+                      onSwitchWorkspaceTab('sources');
+                    }}
+                    className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
+                  >
+                    <span>Data Sources ({userDataSources.length})</span>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWorkspaceMenuOpen(false);
+                      onSwitchWorkspaceTab('jumpers', 'bulk_dispatch');
+                    }}
+                    className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
+                  >
+                    <span>Bulk RID Simulator &amp; CSV</span>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWorkspaceMenuOpen(false);
+                      onSwitchWorkspaceTab('jumper_studio');
+                    }}
+                    className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
+                  >
+                    <span>Interactive Jumper Studio</span>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWorkspaceMenuOpen(false);
+                      onSwitchWorkspaceTab('analytics');
+                    }}
+                    className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
+                  >
+                    <span>Analytics &amp; Export</span>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWorkspaceMenuOpen(false);
+                      onSwitchWorkspaceTab('ratelimits' as WorkspaceTab);
+                    }}
+                    className="w-full px-3 py-2 text-left text-xs text-amber-300 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
+                  >
+                    <span>Rate Limits &amp; Audit Logs</span>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWorkspaceMenuOpen(false);
+                      onSwitchWorkspaceTab('security_audit' as WorkspaceTab);
+                    }}
+                    className="w-full px-3 py-2 text-left text-xs text-emerald-300 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
+                  >
+                    <span>Security &amp; Login Audits</span>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWorkspaceMenuOpen(false);
+                      onSwitchWorkspaceTab('ai_chat');
+                    }}
+                    className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
+                  >
+                    <span>AI Assistant</span>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                  </button>
+                  <div className="my-1 border-t border-slate-800" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWorkspaceMenuOpen(false);
+                      onOpenWebhooks();
+                    }}
+                    className="w-full px-3 py-2 text-left text-xs text-slate-300 hover:bg-slate-800/70 cursor-pointer"
+                  >
+                    Webhooks &amp; Slack
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWorkspaceMenuOpen(false);
+                      onOpenTeamRoles();
+                    }}
+                    className="w-full px-3 py-2 text-left text-xs text-slate-300 hover:bg-slate-800/70 cursor-pointer"
+                  >
+                    Team &amp; Permissions
+                  </button>
+                  {onOpenCloudHosting && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWorkspaceMenuOpen(false);
+                        onOpenCloudHosting();
+                      }}
+                      className="w-full px-3 py-2 text-left text-xs text-sky-300 hover:bg-slate-800/70 flex items-center justify-between cursor-pointer"
+                    >
+                      <span>Cloud Hosting &amp; Deploy</span>
+                      {hostingConnectionsCount > 0 && (
+                        <span className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-emerald-500/20 text-emerald-300">
+                          {hostingConnectionsCount}
+                        </span>
+                      )}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWorkspaceMenuOpen(false);
+                      onSignOut();
+                    }}
+                    className="w-full px-3 py-2 text-left text-xs text-rose-400 hover:bg-rose-500/10 flex items-center gap-2 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Sign Out</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900/90 border border-slate-800 text-slate-300 hover:text-rose-300 hover:border-rose-500/40 transition-colors cursor-pointer"
+              title="Sign Out"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Sign Out</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1847,7 +1936,13 @@ export function FaulAppConsole({
 
           <button
             type="button"
-            onClick={() => setWorkspaceMenuOpen((p) => !p)}
+            onClick={() => {
+              if (isAdmin) {
+                setWorkspaceMenuOpen((p) => !p);
+              } else {
+                setActiveModal('settings');
+              }
+            }}
             className="inline-flex items-center gap-2 pl-1.5 pr-3 py-1 rounded-full bg-[#121a30] border border-violet-500/40 hover:border-violet-400/60 transition-colors cursor-pointer"
           >
             <span className="w-6 h-6 rounded-full bg-violet-600 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
@@ -1860,10 +1955,106 @@ export function FaulAppConsole({
         </div>
       </header>
 
+      {/* UNIFIED ADMIN STUDIO CHROME STRIP (Preserves dark FAUL workspace for all tools; hidden for non-admins) */}
+      {isAdmin && (
+        <div className="border-b border-slate-800/80 bg-[#0a1020]/95 px-4 sm:px-6 py-1.5">
+          <div className="max-w-[1440px] mx-auto flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
+            <div className="flex items-center gap-1 shrink-0">
+              <span className="px-2 py-0.5 rounded bg-violet-500/20 border border-violet-500/35 text-[11px] font-semibold text-violet-200 whitespace-nowrap">
+                FAUL.APP (Active)
+              </span>
+              {(
+                [
+                  { id: 'surveys', label: 'Surveys' },
+                  { id: 'sources', label: 'Data Sources' },
+                  { id: 'jumper_studio', label: 'Jumper Studio' },
+                  { id: 'jumpers', label: 'Jumper Hub' },
+                  { id: 'analytics', label: 'Analytics' },
+                  { id: 'ratelimits', label: 'Rate Limits' },
+                  { id: 'security_audit', label: 'Security Logs' },
+                  { id: 'ai_chat', label: 'AI Chat' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => onSwitchWorkspaceTab(tab.id as WorkspaceTab)}
+                  className="px-2.5 py-1 rounded text-[11px] font-medium text-slate-400 hover:text-white hover:bg-slate-800/80 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={onOpenTeamRoles}
+                className="px-2.5 py-1 rounded text-[11px] font-medium text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 hover:bg-emerald-500/20 whitespace-nowrap cursor-pointer"
+              >
+                User &amp; Permissions
+              </button>
+              {onOpenCloudHosting && (
+                <button
+                  type="button"
+                  onClick={onOpenCloudHosting}
+                  className="px-2.5 py-1 rounded text-[11px] font-medium text-sky-300 bg-sky-500/10 border border-sky-500/30 hover:bg-sky-500/20 whitespace-nowrap cursor-pointer"
+                >
+                  Hosting ({hostingConnectionsCount})
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Compact mobile mode bar */}
+      <div className="md:hidden border-b border-slate-800/80 bg-[#080d1a] px-4 py-2 flex items-center gap-1.5 overflow-x-auto">
+        {(
+          [
+            { id: 'modules', label: 'Modules' },
+            { id: 'workspace', label: 'Workspace' },
+            { id: 's2s_ledger', label: 'Live S2S' },
+            { id: 'batch_extract', label: 'Batch URLs' },
+          ] as const
+        ).map((m) => (
+          <button
+            key={m.id}
+            type="button"
+            onClick={() => setViewMode(m.id)}
+            className={`px-2.5 py-1 rounded text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
+              viewMode === m.id
+                ? 'bg-slate-800 text-white'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            {m.label}
+          </button>
+        ))}
+      </div>
+
       {/* MAIN CONTENT */}
       <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5 space-y-4">
-        {/* VIEW 1: AVAILABLE MODULES GRID (Screenshot 3) */}
-        {viewMode === 'modules' ? (
+        {viewMode === 's2s_ledger' ? (
+          <S2SLedgerPanel
+            selectedRouterId={selectedRouter.id}
+            selectedRouterLabel={routerTitle}
+            providerLabel={selectedRouter.provider}
+            onCopyText={onCopyLink}
+          />
+        ) : viewMode === 'batch_extract' ? (
+          <BatchUrlExtractorPanel onCopyText={onCopyLink} />
+        ) : !isAdmin && visibleRouters.length === 0 ? (
+          <div className="bg-[#0c1220] border border-slate-800 rounded-xl p-10 text-center space-y-3">
+            <Shield className="w-8 h-8 text-amber-400 mx-auto" />
+            <h2 className="font-display text-base font-bold text-white">
+              No Permitted Routers Assigned
+            </h2>
+            <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
+              Your account is authorized inside FAUL.APP with a restricted router policy, but zero routers are currently enabled for your profile. Contact an administrator in User &amp; Permissions to enable specific routers.
+            </p>
+          </div>
+        ) : viewMode === 'modules' ? (
           <div className="space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
@@ -3890,7 +4081,13 @@ export function FaulAppConsole({
         <div className="max-w-[1440px] mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="text-xs text-slate-400">
             &copy; 2026 <strong className="text-violet-300 font-semibold">FAUL.APP</strong> —{' '}
-            {viewMode === 'modules' ? 'Available Modules' : `${routerTitle} Module`}
+            {viewMode === 'modules'
+              ? 'Available Modules'
+              : viewMode === 's2s_ledger'
+              ? 'Live S2S Reconciliation Ledger'
+              : viewMode === 'batch_extract'
+              ? 'Batch URL Extractor'
+              : `${routerTitle} Module`}
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -4306,32 +4503,40 @@ export function FaulAppConsole({
 
               {activeModal === 'support' && (
                 <div className="space-y-3">
-                  <p className="text-slate-300">
-                    Open Studio tools to run bulk RID callback simulations, edit surveys, or inspect
-                    saved router connections:
-                  </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveModal(null);
-                        onSwitchWorkspaceTab('jumpers', 'bulk_dispatch');
-                      }}
-                      className="px-3 py-2.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-slate-500 text-left text-xs text-white cursor-pointer"
-                    >
-                      Open Bulk RID Simulator
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveModal(null);
-                        onSwitchWorkspaceTab('sources');
-                      }}
-                      className="px-3 py-2.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-slate-500 text-left text-xs text-white cursor-pointer"
-                    >
-                      Manage Saved Data Sources
-                    </button>
-                  </div>
+                  {isAdmin ? (
+                    <>
+                      <p className="text-slate-300">
+                        Open Studio tools to run bulk RID callback simulations, edit surveys, or inspect
+                        saved router connections:
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveModal(null);
+                            onSwitchWorkspaceTab('jumpers', 'bulk_dispatch');
+                          }}
+                          className="px-3 py-2.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-slate-500 text-left text-xs text-white cursor-pointer"
+                        >
+                          Open Bulk RID Simulator
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveModal(null);
+                            onSwitchWorkspaceTab('sources');
+                          }}
+                          className="px-3 py-2.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-slate-500 text-left text-xs text-white cursor-pointer"
+                        >
+                          Manage Saved Data Sources
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-slate-300">
+                      Your account has dedicated access to the FAUL.APP router console. Paste any inbound survey link in the Jumper Generator, review extracted tracking tokens, and dispatch or inspect exit callbacks directly from this workspace.
+                    </p>
+                  )}
                 </div>
               )}
 

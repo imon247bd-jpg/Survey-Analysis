@@ -19,6 +19,8 @@ import {
 } from 'firebase/firestore';
 import {
   SCHEMA_LIMITS,
+  type AccessRequestDoc,
+  type AssignableTeamRole,
   type AuthorizedDomainCategory,
   type AuthorizedDomainDoc,
   type AuthorizedDomainStatus,
@@ -31,7 +33,12 @@ import {
   type HostingProviderId,
   type ProviderType,
   type ResponsePriority,
+  type RouterAccessMode,
   type RouterKeyDoc,
+  type SecurityAuditAction,
+  type SecurityAuditCategory,
+  type SecurityAuditLogDoc,
+  type SecurityAuditSeverity,
   type SurveyDoc,
   type SurveyQuestion,
   type SurveyResponseDoc,
@@ -44,15 +51,20 @@ import {
 import { BAUL_ROUTER_MODULES } from '../data/baulRoutersData';
 import type { ProviderSurveyTemplate } from '../data/providerSurveysData';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import {
+  SYNCED_ADMIN_EMAILS,
+  PRIMARY_ADMIN_EMAIL,
+  isAdminEmail,
+  clampStr,
+  makeInviteId,
+  makeAccessRequestId,
+  resolveEffectiveRouterAccess,
+  sanitizeAccessExpiresAt,
+  sanitizeAllowedRouterIds,
+  sanitizeThemeAccentColor,
+} from './accessPolicy';
 
-export const SYNCED_ADMIN_EMAILS = ['imon247bd@gmail.com', 'muhaminuli@gmail.com'] as const;
-export const PRIMARY_ADMIN_EMAIL = SYNCED_ADMIN_EMAILS[0];
-
-export function isAdminEmail(email?: string | null): boolean {
-  const normalized = (email || '').trim().toLowerCase();
-  if (!normalized) return false;
-  return SYNCED_ADMIN_EMAILS.some((adminEmail) => adminEmail === normalized);
-}
+export { SYNCED_ADMIN_EMAILS, PRIMARY_ADMIN_EMAIL, isAdminEmail, makeAccessRequestId };
 
 function makeSafeId(prefix: string): string {
   const rand =
@@ -60,23 +72,6 @@ function makeSafeId(prefix: string): string {
       ? crypto.randomUUID().replace(/-/g, '').slice(0, 14)
       : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   return `${prefix}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, SCHEMA_LIMITS.ID_MAX);
-}
-
-function makeInviteId(email: string): string {
-  const normalized = email.trim().toLowerCase();
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b9;
-  for (let i = 0; i < normalized.length; i++) {
-    const ch = normalized.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
-    h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b) >>> 0;
-  }
-  const slug = normalized.replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 48);
-  return `inv_${slug}_${h1.toString(36)}${h2.toString(36)}`.slice(0, SCHEMA_LIMITS.ID_MAX);
-}
-
-function clampStr(val: string | undefined, max: number): string {
-  return (val || '').trim().slice(0, max);
 }
 
 function sanitizeQuestions(questions: SurveyQuestion[]): SurveyQuestion[] {
@@ -267,7 +262,10 @@ export function subscribeUserSurveys(
   );
 }
 
-export async function getSurveyById(surveyId: string): Promise<SurveyDoc | null> {
+export async function getSurveyById(
+  surveyId: string,
+  options?: { publicAccess?: boolean }
+): Promise<SurveyDoc | null> {
   const cleanId = surveyId.replace(/[^a-zA-Z0-9_-]/g, '');
   if (!cleanId) return null;
   const path = `surveys/${cleanId}`;
@@ -276,6 +274,10 @@ export async function getSurveyById(surveyId: string): Promise<SurveyDoc | null>
     if (!snap.exists()) return null;
     return snap.data() as SurveyDoc;
   } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (options?.publicAccess && /permission|insufficient/i.test(msg)) {
+      return null;
+    }
     handleFirestoreError(error, OperationType.GET, path);
   }
 }
@@ -307,8 +309,10 @@ export async function saveSurvey(
     redirectUrl: clampStr(input.redirectUrl, SCHEMA_LIMITS.URL_MAX),
     externalUrl: clampStr(input.externalUrl || '', SCHEMA_LIMITS.URL_MAX),
     questions: sanitizeQuestions(input.questions),
-    themeAccentColor: clampStr(input.themeAccentColor || 'slate', 30),
-    themeFont: clampStr(input.themeFont || 'sans', 30),
+    themeAccentColor: sanitizeThemeAccentColor(input.themeAccentColor),
+    themeFont: ['sans', 'display', 'mono'].includes(clampStr(input.themeFont || 'sans', 30))
+      ? clampStr(input.themeFont || 'sans', 30)
+      : 'sans',
     logoUrl: clampStr(input.logoUrl || '', 500),
     createdAt: isNew ? serverTimestamp() : input.createdAt || serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -908,8 +912,10 @@ export async function batchImportProviderSurveys(
         'Thank you for completing this survey.',
       redirectUrl: '',
       questions: sanitizeQuestions(tpl.questions),
-      themeAccentColor: tpl.themeAccentColor || 'slate',
-      themeFont: tpl.themeFont || 'sans',
+      themeAccentColor: sanitizeThemeAccentColor(tpl.themeAccentColor),
+      themeFont: ['sans', 'display', 'mono'].includes(tpl.themeFont || 'sans')
+        ? tpl.themeFont || 'sans'
+        : 'sans',
       logoUrl: '',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -1697,6 +1703,9 @@ export async function upsertTeamInvite(input: {
   role: UserRole;
   assignedBy: string;
   notes?: string;
+  routerAccessMode?: RouterAccessMode;
+  allowedRouterIds?: string[];
+  accessExpiresAt?: string;
 }): Promise<TeamInviteDoc> {
   const normalizedEmail = clampStr(input.email.toLowerCase(), 200);
   const inviteId = makeInviteId(normalizedEmail);
@@ -1708,22 +1717,51 @@ export async function upsertTeamInvite(input: {
     const cleanNotes = clampStr(input.notes, 300);
 
     if (existingSnap.exists()) {
+      const existingData = existingSnap.data() as TeamInviteDoc;
+      const nextMode: RouterAccessMode =
+        input.routerAccessMode !== undefined
+          ? input.routerAccessMode === 'restricted'
+            ? 'restricted'
+            : 'all'
+          : existingData.routerAccessMode === 'restricted'
+          ? 'restricted'
+          : 'all';
+      const nextRouterIds =
+        input.allowedRouterIds !== undefined
+          ? sanitizeAllowedRouterIds(input.allowedRouterIds)
+          : sanitizeAllowedRouterIds(existingData.allowedRouterIds);
+      const nextExpiresAt =
+        input.accessExpiresAt !== undefined
+          ? sanitizeAccessExpiresAt(input.accessExpiresAt)
+          : sanitizeAccessExpiresAt(existingData.accessExpiresAt);
+
       await updateDoc(ref, {
         email: normalizedEmail,
         role: input.role,
         assignedBy: clampStr(input.assignedBy, 200),
         notes: cleanNotes,
+        routerAccessMode: nextMode,
+        allowedRouterIds: nextMode === 'restricted' ? nextRouterIds : [],
+        accessExpiresAt: nextExpiresAt,
         updatedAt: serverTimestamp(),
       });
-      const existingData = existingSnap.data() as TeamInviteDoc;
       return {
         ...existingData,
         email: normalizedEmail,
         role: input.role,
         assignedBy: clampStr(input.assignedBy, 200),
         notes: cleanNotes,
+        routerAccessMode: nextMode,
+        allowedRouterIds: nextMode === 'restricted' ? nextRouterIds : [],
+        accessExpiresAt: nextExpiresAt,
       };
     }
+
+    const nextMode: RouterAccessMode =
+      input.routerAccessMode === 'restricted' ? 'restricted' : 'all';
+    const nextRouterIds =
+      nextMode === 'restricted' ? sanitizeAllowedRouterIds(input.allowedRouterIds) : [];
+    const nextExpiresAt = sanitizeAccessExpiresAt(input.accessExpiresAt);
 
     const payload: TeamInviteDoc = {
       id: inviteId,
@@ -1731,6 +1769,9 @@ export async function upsertTeamInvite(input: {
       role: input.role,
       assignedBy: clampStr(input.assignedBy, 200),
       notes: cleanNotes,
+      routerAccessMode: nextMode,
+      allowedRouterIds: nextRouterIds,
+      accessExpiresAt: nextExpiresAt,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -2326,4 +2367,457 @@ export function subscribeComplianceEvents(
   );
 }
 
+// ============================================================================
+// Authorization Gate, Access Requests & Security Audit Trail
+// ============================================================================
 
+export interface UserAuthorizationResult {
+  authorized: boolean;
+  expired: boolean;
+  isAdmin: boolean;
+  role: UserRole;
+  routerAccessMode: RouterAccessMode;
+  allowedRouterIds: string[];
+  accessExpiresAt: string;
+  invite: TeamInviteDoc | null;
+}
+
+function buildAuthResultFromInvite(
+  isAdmin: boolean,
+  invite: TeamInviteDoc | null
+): UserAuthorizationResult {
+  const effective = resolveEffectiveRouterAccess({ isAdmin, invite });
+  return {
+    authorized: effective.authorized,
+    expired: effective.expired,
+    isAdmin,
+    role: isAdmin ? 'admin' : invite?.role || 'regular_user',
+    routerAccessMode: effective.routerAccessMode,
+    allowedRouterIds: effective.allowedRouterIds,
+    accessExpiresAt: effective.accessExpiresAt,
+    invite,
+  };
+}
+
+export async function checkUserAuthorization(user: User): Promise<UserAuthorizationResult> {
+  const email = (user.email || '').trim().toLowerCase();
+  if (!email) {
+    return buildAuthResultFromInvite(false, null);
+  }
+  if (isAdminEmail(email)) {
+    return buildAuthResultFromInvite(true, null);
+  }
+  try {
+    const q = query(collection(db, 'teamInvites'), where('email', '==', email), limit(1));
+    const snap = await getDocs(q);
+    if (!snap.empty) {
+      const invite = snap.docs[0].data() as TeamInviteDoc;
+      return buildAuthResultFromInvite(invite.role === 'admin', invite);
+    }
+  } catch (err) {
+    console.warn('Authorization check error:', err);
+  }
+  return buildAuthResultFromInvite(false, null);
+}
+
+export function subscribeUserAuthorization(
+  user: User,
+  onChange: (result: UserAuthorizationResult) => void
+): () => void {
+  const email = (user.email || '').trim().toLowerCase();
+  if (!email) {
+    onChange(buildAuthResultFromInvite(false, null));
+    return () => {};
+  }
+  if (isAdminEmail(email)) {
+    onChange(buildAuthResultFromInvite(true, null));
+    return () => {};
+  }
+  const q = query(collection(db, 'teamInvites'), where('email', '==', email), limit(1));
+  return onSnapshot(
+    q,
+    (snap) => {
+      if (!snap.empty) {
+        const invite = snap.docs[0].data() as TeamInviteDoc;
+        onChange(buildAuthResultFromInvite(invite.role === 'admin', invite));
+      } else {
+        onChange(buildAuthResultFromInvite(false, null));
+      }
+    },
+    (error) => {
+      console.warn('subscribeUserAuthorization fallback:', error);
+    }
+  );
+}
+
+function inferSecurityCategory(action: SecurityAuditAction): SecurityAuditCategory {
+  if (action.startsWith('access_request.')) return 'access_request';
+  if (action.startsWith('role.')) return 'permission';
+  return 'auth';
+}
+
+function inferSecuritySeverity(action: SecurityAuditAction): SecurityAuditSeverity {
+  if (action === 'auth.login_blocked' || action === 'access_request.rejected' || action === 'role.revoked') {
+    return 'warning';
+  }
+  return 'info';
+}
+
+export async function logSecurityEvent(
+  uid: string,
+  input: {
+    action: SecurityAuditAction;
+    category?: SecurityAuditCategory;
+    severity?: SecurityAuditSeverity;
+    actorEmail?: string;
+    targetEmail?: string;
+    assignedRole?: UserRole;
+    summary: string;
+    details?: string;
+  }
+): Promise<SecurityAuditLogDoc | null> {
+  const cleanUid = clampStr(uid, SCHEMA_LIMITS.ID_MAX);
+  if (!cleanUid) return null;
+
+  const logId = makeSafeId('sec');
+  const category = input.category || inferSecurityCategory(input.action);
+  const severity = input.severity || inferSecuritySeverity(input.action);
+  const actorEmail = clampStr(input.actorEmail || '', 200);
+  const targetEmail = clampStr(input.targetEmail || '', 200);
+  const summary = clampStr(input.summary, 240) || input.action;
+  const details = clampStr(input.details || '', 500);
+  const userAgent =
+    typeof navigator !== 'undefined' ? clampStr(navigator.userAgent, 240) : '';
+  const origin =
+    typeof window !== 'undefined' ? clampStr(window.location.origin, 260) : '';
+
+  const payload: SecurityAuditLogDoc = {
+    id: logId,
+    action: input.action,
+    category,
+    severity,
+    actorUid: cleanUid,
+    actorEmail,
+    summary,
+    timestamp: serverTimestamp(),
+    ...(targetEmail ? { targetEmail } : {}),
+    ...(input.assignedRole ? { assignedRole: input.assignedRole } : {}),
+    ...(details ? { details } : {}),
+    ...(userAgent ? { userAgent } : {}),
+    ...(origin ? { origin } : {}),
+  };
+
+  void fetch('/api/security/audit-event', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...payload,
+      timestamp: new Date().toISOString(),
+    }),
+  }).catch(() => undefined);
+
+  try {
+    await setDoc(doc(db, 'securityAuditLogs', logId), payload);
+    return payload;
+  } catch (error) {
+    console.warn(`Security audit log Firestore write skipped (securityAuditLogs/${logId}):`, error);
+    return null;
+  }
+}
+
+export async function getAccessRequestForUser(user: User): Promise<AccessRequestDoc | null> {
+  const email = (user.email || '').trim().toLowerCase();
+  if (!email) return null;
+  const requestId = makeAccessRequestId(email);
+  try {
+    const snap = await getDoc(doc(db, 'accessRequests', requestId));
+    if (snap.exists()) return snap.data() as AccessRequestDoc;
+    const q = query(collection(db, 'accessRequests'), where('uid', '==', user.uid), limit(1));
+    const qSnap = await getDocs(q);
+    return qSnap.empty ? null : (qSnap.docs[0].data() as AccessRequestDoc);
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeAccessRequest(
+  user: User,
+  onChange: (req: AccessRequestDoc | null) => void
+): () => void {
+  const email = (user.email || '').trim().toLowerCase();
+  if (!email) {
+    onChange(null);
+    return () => {};
+  }
+  const requestId = makeAccessRequestId(email);
+  return onSnapshot(
+    doc(db, 'accessRequests', requestId),
+    (snap) => {
+      onChange(snap.exists() ? (snap.data() as AccessRequestDoc) : null);
+    },
+    () => {
+      onChange(null);
+    }
+  );
+}
+
+export async function submitAccessRequest(
+  user: User,
+  input: {
+    requestedRole: AssignableTeamRole;
+    reason: string;
+  }
+): Promise<AccessRequestDoc> {
+  const email = clampStr((user.email || '').toLowerCase(), 200);
+  if (!email) {
+    throw new Error('Verified Google email address is required to request access.');
+  }
+  const requestId = makeAccessRequestId(email);
+  const path = `accessRequests/${requestId}`;
+  const ref = doc(db, 'accessRequests', requestId);
+  const cleanDisplayName =
+    clampStr(user.displayName || email.split('@')[0] || 'Workspace User', 120) || 'Workspace User';
+  const cleanPhoto = clampStr(user.photoURL || '', 500);
+  const cleanReason = clampStr(input.reason, 400);
+
+  try {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data() as AccessRequestDoc;
+      await updateDoc(ref, {
+        displayName: cleanDisplayName,
+        ...(cleanPhoto ? { photoURL: cleanPhoto } : {}),
+        requestedRole: input.requestedRole,
+        reason: cleanReason,
+        status: 'pending',
+        updatedAt: serverTimestamp(),
+      });
+      await logSecurityEvent(user.uid, {
+        action: 'access_request.created',
+        actorEmail: email,
+        targetEmail: email,
+        assignedRole: input.requestedRole,
+        summary: `Access request resubmitted by ${email} for ${input.requestedRole}`,
+        details: cleanReason || 'No justification provided',
+      });
+      return {
+        ...existingData,
+        displayName: cleanDisplayName,
+        requestedRole: input.requestedRole,
+        reason: cleanReason,
+        status: 'pending',
+      };
+    }
+
+    const payload: AccessRequestDoc = {
+      id: requestId,
+      uid: user.uid,
+      email,
+      displayName: cleanDisplayName,
+      ...(cleanPhoto ? { photoURL: cleanPhoto } : {}),
+      requestedRole: input.requestedRole,
+      reason: cleanReason,
+      status: 'pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(ref, payload);
+    await logSecurityEvent(user.uid, {
+      action: 'access_request.created',
+      actorEmail: email,
+      targetEmail: email,
+      assignedRole: input.requestedRole,
+      summary: `New access request submitted by ${email} (${input.requestedRole})`,
+      details: cleanReason || 'No justification provided',
+    });
+    return payload;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function listAccessRequests(): Promise<AccessRequestDoc[]> {
+  const path = 'accessRequests';
+  try {
+    const q = query(collection(db, 'accessRequests'), limit(150));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as AccessRequestDoc)
+      .sort((a, b) => toMillis(b.updatedAt) - toMillis(a.updatedAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export function subscribeAllAccessRequests(
+  isAdmin: boolean,
+  onChange: (items: AccessRequestDoc[]) => void
+): () => void {
+  if (!isAdmin) {
+    onChange([]);
+    return () => {};
+  }
+  const q = query(collection(db, 'accessRequests'), limit(150));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as AccessRequestDoc)
+        .sort((a, b) => toMillis(b.updatedAt) - toMillis(a.updatedAt));
+      onChange(list);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, 'accessRequests')
+  );
+}
+
+export async function reviewAccessRequest(input: {
+  request: AccessRequestDoc;
+  decision: 'approved' | 'rejected';
+  assignedRole?: AssignableTeamRole;
+  routerAccessMode?: RouterAccessMode;
+  allowedRouterIds?: string[];
+  accessExpiresAt?: string;
+  reviewerUid: string;
+  reviewerEmail: string;
+  reviewerNote?: string;
+}): Promise<AccessRequestDoc> {
+  const { request, decision, reviewerUid } = input;
+  const cleanReviewerEmail = clampStr(input.reviewerEmail || PRIMARY_ADMIN_EMAIL, 200);
+  const cleanReviewerNote = clampStr(input.reviewerNote || '', 300);
+  const resolvedRole: AssignableTeamRole = input.assignedRole || request.requestedRole || 'regular_user';
+  const resolvedMode: RouterAccessMode = input.routerAccessMode === 'restricted' ? 'restricted' : 'all';
+  const resolvedRouters =
+    resolvedMode === 'restricted' ? sanitizeAllowedRouterIds(input.allowedRouterIds) : [];
+  const resolvedExpiresAt = sanitizeAccessExpiresAt(input.accessExpiresAt);
+  const path = `accessRequests/${request.id}`;
+
+  try {
+    if (decision === 'approved') {
+      await upsertTeamInvite({
+        email: request.email,
+        role: resolvedRole,
+        assignedBy: cleanReviewerEmail,
+        notes: cleanReviewerNote || request.reason || 'Approved via Access Request queue',
+        routerAccessMode: resolvedMode,
+        allowedRouterIds: resolvedRouters,
+        accessExpiresAt: resolvedExpiresAt,
+      });
+
+      await updateDoc(doc(db, 'accessRequests', request.id), {
+        status: 'approved',
+        assignedRole: resolvedRole,
+        routerAccessMode: resolvedMode,
+        allowedRouterIds: resolvedRouters,
+        reviewerEmail: cleanReviewerEmail,
+        reviewerNote: cleanReviewerNote,
+        reviewedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      await logSecurityEvent(reviewerUid, {
+        action: 'access_request.approved',
+        actorEmail: cleanReviewerEmail,
+        targetEmail: request.email,
+        assignedRole: resolvedRole,
+        summary: `Approved ${request.email} with role "${resolvedRole}" (${
+          resolvedMode === 'restricted' ? `${resolvedRouters.length} router(s)` : 'all routers'
+        })`,
+        details: cleanReviewerNote || `Original request reason: ${request.reason || 'N/A'}`,
+      });
+
+      return {
+        ...request,
+        status: 'approved',
+        assignedRole: resolvedRole,
+        routerAccessMode: resolvedMode,
+        allowedRouterIds: resolvedRouters,
+        reviewerEmail: cleanReviewerEmail,
+        reviewerNote: cleanReviewerNote,
+      };
+    }
+
+    await updateDoc(doc(db, 'accessRequests', request.id), {
+      status: 'rejected',
+      reviewerEmail: cleanReviewerEmail,
+      reviewerNote: cleanReviewerNote,
+      reviewedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await logSecurityEvent(reviewerUid, {
+      action: 'access_request.rejected',
+      actorEmail: cleanReviewerEmail,
+      targetEmail: request.email,
+      assignedRole: request.requestedRole,
+      summary: `Rejected access request from ${request.email}`,
+      details: cleanReviewerNote || `Requested role: ${request.requestedRole}`,
+    });
+
+    return {
+      ...request,
+      status: 'rejected',
+      reviewerEmail: cleanReviewerEmail,
+      reviewerNote: cleanReviewerNote,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteAccessRequest(requestId: string): Promise<void> {
+  const cleanId = requestId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const path = `accessRequests/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'accessRequests', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function listSecurityAuditLogs(
+  isAdmin: boolean,
+  maxItems: number = 200
+): Promise<SecurityAuditLogDoc[]> {
+  if (!isAdmin) return [];
+  const path = 'securityAuditLogs';
+  try {
+    const q = query(collection(db, 'securityAuditLogs'), limit(Math.min(maxItems, 300)));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as SecurityAuditLogDoc)
+      .sort((a, b) => toMillis(b.timestamp) - toMillis(a.timestamp));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export function subscribeSecurityAuditLogs(
+  isAdmin: boolean,
+  onChange: (items: SecurityAuditLogDoc[]) => void
+): () => void {
+  if (!isAdmin) {
+    onChange([]);
+    return () => {};
+  }
+  const q = query(collection(db, 'securityAuditLogs'), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as SecurityAuditLogDoc)
+        .sort((a, b) => toMillis(b.timestamp) - toMillis(a.timestamp));
+      onChange(list);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, 'securityAuditLogs')
+  );
+}
+
+export async function deleteSecurityAuditLog(logId: string): Promise<void> {
+  const cleanId = logId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const path = `securityAuditLogs/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'securityAuditLogs', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}

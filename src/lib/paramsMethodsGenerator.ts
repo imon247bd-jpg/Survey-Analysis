@@ -153,15 +153,21 @@ export interface ParamsMethodsGenerationResult {
   missingParamsCrossCheck: MissingParamCrossCheck[];
 }
 
-export const ALL_FAUL_MACRO_CHIPS: { label: string; macro: string; targetParam: string }[] = [
+const RAW_FAUL_MACRO_CHIPS: { label: string; macro: string; targetParam: string }[] = [
   ...RESPONDENT_MACRO_PRESETS.map((p) => ({
     label: p.label,
     macro: p.macro,
-    targetParam: 'psid',
+    targetParam:
+      p.id === 'curly_txn'
+        ? 'transaction_id'
+        : p.id === 'curly_id'
+        ? 'id'
+        : p.id === 'curly_rid'
+        ? 'rid'
+        : 'psid',
   })),
   { label: 'survey_id Macro {survey_id}', macro: '{survey_id}', targetParam: 'survey_id' },
   { label: 'RISN Macro {RISN}', macro: '{RISN}', targetParam: 'RISN' },
-  { label: 'transaction_id {transaction_id}', macro: '{transaction_id}', targetParam: 'transaction_id' },
   { label: 'token Macro {token}', macro: '{token}', targetParam: 'token' },
   { label: 'K2 Hash Macro {K2}', macro: '{K2}', targetParam: 'K2' },
   { label: 'supplier_code {supplier_code}', macro: '{supplier_code}', targetParam: 'supplier_code' },
@@ -169,6 +175,10 @@ export const ALL_FAUL_MACRO_CHIPS: { label: string; macro: string; targetParam: 
   { label: 'PID Macro {pid}', macro: '{pid}', targetParam: 'pid' },
   { label: 'Fingerprint {fingerprint}', macro: '{fingerprint}', targetParam: 'fingerprint' },
 ];
+
+export const ALL_FAUL_MACRO_CHIPS: { label: string; macro: string; targetParam: string }[] = Array.from(
+  new Map(RAW_FAUL_MACRO_CHIPS.map((chip) => [chip.macro, chip])).values()
+);
 
 const CANONICAL_CORE_PARAMS: Omit<ParamCatalogItem, 'usedByRoutersCount' | 'routerIds'>[] = [
   { key: 'survey_id', role: 'Project / Survey ID', description: 'Router/Marketplace Study or Campaign Identifier', example: 'SPEC2-9904', formatHint: 'Alphanumeric study ID (e.g. SPEC2-9904, SV_...)' },

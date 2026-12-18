@@ -18,30 +18,37 @@ export function PublicSurveyRunner({ surveyId }: PublicSurveyRunnerProps) {
   const [validationError, setValidationError] = useState<string | null>(null);
   const startedAtRef = useRef<number>(Date.now());
 
-  const { sourceId, routerParams } = useMemo(() => {
+  const { sourceId, isEmbedMode, customBrandName, routerParams } = useMemo(() => {
     const sp = new URLSearchParams(window.location.search);
     const captured: Record<string, string> = {};
     let src = 'direct';
+    const embedFlag = sp.get('embed') === '1' || sp.get('embed') === 'true';
+    const brandName = (sp.get('brand') || '').trim().slice(0, 60);
     sp.forEach((value, key) => {
-      if (key === 'survey') return;
+      if (key === 'survey' || key === 'embed' || key === 'brand') return;
       if (key === 'source') {
         src = value || 'direct';
       } else if (value) {
         captured[key] = value;
       }
     });
-    return { sourceId: src, routerParams: captured };
+    return {
+      sourceId: src,
+      isEmbedMode: embedFlag,
+      customBrandName: brandName,
+      routerParams: captured,
+    };
   }, []);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError(null);
-    getSurveyById(surveyId)
+    getSurveyById(surveyId, { publicAccess: true })
       .then((doc) => {
         if (!active) return;
         if (!doc) {
-          setError('This survey could not be found or is no longer published.');
+          setError('This survey is currently private, unavailable, or no longer published.');
         } else {
           setSurvey(doc);
         }
@@ -148,8 +155,8 @@ export function PublicSurveyRunner({ surveyId }: PublicSurveyRunnerProps) {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="max-w-xl w-full bg-white border border-slate-200 rounded-xl p-8 space-y-4">
+      <div className={`${isEmbedMode ? 'py-6 px-3' : 'min-h-screen bg-slate-50 flex items-center justify-center p-6'}`}>
+        <div className="max-w-xl mx-auto w-full bg-white border border-slate-200 rounded-xl p-8 space-y-4">
           <div className="h-6 w-2/3 bg-slate-100 rounded animate-pulse" />
           <div className="h-4 w-full bg-slate-100 rounded animate-pulse" />
           <div className="h-24 w-full bg-slate-100 rounded animate-pulse" />
@@ -160,18 +167,20 @@ export function PublicSurveyRunner({ surveyId }: PublicSurveyRunnerProps) {
 
   if (error || !survey) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8 text-center space-y-3">
+      <div className={`${isEmbedMode ? 'py-6 px-3' : 'min-h-screen bg-slate-50 flex items-center justify-center p-6'}`}>
+        <div className="max-w-md mx-auto w-full bg-white border border-slate-200 rounded-xl p-8 text-center space-y-3">
           <h1 className="font-display text-lg font-bold text-slate-900">
             Survey Unavailable
           </h1>
           <p className="text-sm text-slate-600">{error}</p>
-          <a
-            href={window.location.origin}
-            className="inline-block mt-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800"
-          >
-            Return to Studio
-          </a>
+          {!isEmbedMode && (
+            <a
+              href={window.location.origin}
+              className="inline-block mt-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800"
+            >
+              Return to Studio
+            </a>
+          )}
         </div>
       </div>
     );
@@ -201,9 +210,15 @@ export function PublicSurveyRunner({ surveyId }: PublicSurveyRunnerProps) {
     : 'bg-slate-900 hover:bg-slate-800';
 
   return (
-    <div className={`min-h-screen bg-slate-50 py-10 px-4 sm:px-6 ${fontClass}`}>
+    <div
+      className={`${
+        isEmbedMode
+          ? 'bg-transparent py-3 px-2 sm:px-4'
+          : 'min-h-screen bg-slate-50 py-10 px-4 sm:px-6'
+      } ${fontClass}`}
+    >
       <div className="max-w-2xl mx-auto space-y-4">
-        {trackedKeys.length > 0 && (
+        {!isEmbedMode && trackedKeys.length > 0 && (
           <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
             <span className="font-medium text-slate-700">Tracked Router Session</span>
             <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
@@ -244,6 +259,11 @@ export function PublicSurveyRunner({ surveyId }: PublicSurveyRunnerProps) {
           ) : (
             <form onSubmit={handleSubmit} className="space-y-6">
               <div className="border-b border-slate-200 pb-5">
+                {customBrandName && (
+                  <p className="text-[11px] font-mono uppercase tracking-wider text-slate-500 mb-1.5">
+                    {customBrandName}
+                  </p>
+                )}
                 {safeLogoUrl && (
                   <img
                     src={safeLogoUrl}

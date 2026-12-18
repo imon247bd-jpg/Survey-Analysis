@@ -66,6 +66,19 @@
           "type": "string",
           "maxLength": 300
         },
+        "routerAccessMode": {
+          "type": "string",
+          "enum": ["all", "restricted"]
+        },
+        "allowedRouterIds": {
+          "type": "array",
+          "maxItems": 45,
+          "items": { "type": "string", "maxLength": 64 }
+        },
+        "accessExpiresAt": {
+          "type": "string",
+          "maxLength": 64
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -211,7 +224,8 @@
         },
         "themeAccentColor": {
           "type": "string",
-          "enum": ["slate", "indigo", "emerald", "rose", "amber"]
+          "maxLength": 30,
+          "description": "Preset accent color ('slate', 'indigo', 'emerald', 'rose', 'amber') or 6-digit hex color (#RRGGBB)."
         },
         "themeFont": {
           "type": "string",
@@ -533,6 +547,89 @@
         "reason",
         "createdAt"
       ]
+    },
+    "AccessRequest": {
+      "title": "Workspace Access Request",
+      "description": "Access request submitted by an authenticated user awaiting administrator approval into Team & Permissions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "requestedRole": {
+          "type": "string",
+          "enum": ["team_admin", "moderator", "worker", "regular_user"]
+        },
+        "assignedRole": {
+          "type": "string",
+          "enum": ["team_admin", "moderator", "worker", "regular_user"]
+        },
+        "routerAccessMode": {
+          "type": "string",
+          "enum": ["all", "restricted"]
+        },
+        "allowedRouterIds": {
+          "type": "array",
+          "maxItems": 45,
+          "items": { "type": "string", "maxLength": 64 }
+        },
+        "reason": { "type": "string", "maxLength": 400 },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "reviewerEmail": { "type": "string", "maxLength": 200 },
+        "reviewerNote": { "type": "string", "maxLength": 300 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "email", "displayName", "requestedRole", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "SecurityAuditLog": {
+      "title": "Security & Access Audit Log",
+      "description": "Immutable admin audit events tracking authorized login attempts, blocked access gates, sign-outs, access requests, and role updates.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": {
+          "type": "string",
+          "enum": [
+            "auth.login_success",
+            "auth.login_blocked",
+            "auth.sign_out",
+            "access_request.created",
+            "access_request.approved",
+            "access_request.rejected",
+            "role.assigned",
+            "role.updated",
+            "role.revoked"
+          ]
+        },
+        "category": {
+          "type": "string",
+          "enum": ["auth", "access_request", "permission"]
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["info", "warning", "critical"]
+        },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "targetEmail": { "type": "string", "maxLength": 200 },
+        "assignedRole": {
+          "type": "string",
+          "enum": ["admin", "team_admin", "moderator", "worker", "regular_user"]
+        },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "details": { "type": "string", "maxLength": 500 },
+        "userAgent": { "type": "string", "maxLength": 240 },
+        "origin": { "type": "string", "maxLength": 260 },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "action", "category", "severity", "actorUid", "actorEmail", "summary", "timestamp"]
     }
   },
   "firestore": {
@@ -595,6 +692,18 @@
         "$ref": "#/entities/ComplianceEvent"
       },
       "description": "Compliance gate & parity sync telemetry logs readable strictly by Synced Primary Admins."
+    },
+    "/accessRequests/{requestId}": {
+      "schema": {
+        "$ref": "#/entities/AccessRequest"
+      },
+      "description": "Access requests from authenticated users awaiting Synced Primary Admin approval."
+    },
+    "/securityAuditLogs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/SecurityAuditLog"
+      },
+      "description": "Security audit trail of login attempts, access requests, and role updates readable strictly by Synced Primary Admins."
     }
   }
 }

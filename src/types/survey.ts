@@ -16,7 +16,17 @@ export type CompletionOutcome = 'complete' | 'terminate' | 'quotafull';
 
 export type ResponsePriority = 'low' | 'medium' | 'high' | 'urgent';
 
-export type WorkspaceTab = 'faul_app' | 'surveys' | 'builder' | 'sources' | 'analytics' | 'ratelimits' | 'jumpers' | 'jumper_studio' | 'ai_chat';
+export type WorkspaceTab =
+  | 'faul_app'
+  | 'surveys'
+  | 'builder'
+  | 'sources'
+  | 'analytics'
+  | 'ratelimits'
+  | 'security_audit'
+  | 'jumpers'
+  | 'jumper_studio'
+  | 'ai_chat';
 
 export const SCHEMA_LIMITS = {
   TITLE_MAX: 160,
@@ -207,12 +217,17 @@ export interface UserProfileDoc {
   updatedAt?: unknown;
 }
 
+export type RouterAccessMode = 'all' | 'restricted';
+
 export interface TeamInviteDoc {
   id: string;
   email: string;
   role: UserRole;
   assignedBy: string;
   notes?: string;
+  routerAccessMode?: RouterAccessMode;
+  allowedRouterIds?: string[];
+  accessExpiresAt?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -328,4 +343,58 @@ export interface ComplianceEventDoc {
   compliancePassed: boolean;
   reason: string;
   createdAt?: unknown;
+}
+
+export type AccessRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export type AssignableTeamRole = 'team_admin' | 'moderator' | 'worker' | 'regular_user';
+
+export interface AccessRequestDoc {
+  id: string;
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL?: string;
+  requestedRole: AssignableTeamRole;
+  assignedRole?: AssignableTeamRole;
+  routerAccessMode?: RouterAccessMode;
+  allowedRouterIds?: string[];
+  reason: string;
+  status: AccessRequestStatus;
+  reviewerEmail?: string;
+  reviewerNote?: string;
+  reviewedAt?: unknown;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type SecurityAuditAction =
+  | 'auth.login_success'
+  | 'auth.login_blocked'
+  | 'auth.sign_out'
+  | 'access_request.created'
+  | 'access_request.approved'
+  | 'access_request.rejected'
+  | 'role.assigned'
+  | 'role.updated'
+  | 'role.revoked';
+
+export type SecurityAuditCategory = 'auth' | 'access_request' | 'permission';
+
+export type SecurityAuditSeverity = 'info' | 'warning' | 'critical';
+
+export interface SecurityAuditLogDoc {
+  id: string;
+  action: SecurityAuditAction;
+  category: SecurityAuditCategory;
+  severity: SecurityAuditSeverity;
+  actorUid: string;
+  actorEmail: string;
+  targetEmail?: string;
+  assignedRole?: UserRole;
+  summary: string;
+  details?: string;
+  userAgent?: string;
+  origin?: string;
+  timestamp?: unknown;
 }

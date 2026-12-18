@@ -586,7 +586,7 @@ export function ParamsMethodsGeneratorModal({
             </button>
             {ALL_FAUL_MACRO_CHIPS.map((m) => (
               <button
-                key={m.macro}
+                key={`${m.targetParam}:${m.macro}`}
                 type="button"
                 onClick={() => {
                   const next = activeMacro === m.macro ? '' : m.macro;
@@ -1475,8 +1475,8 @@ export function ParamsMethodsGeneratorModal({
                         {liveBaulStatus.detectedPatterns.join(', ') || 'Standard Host/Param Rules'} · Matched Params:{' '}
                         {liveBaulStatus.tipMatchedParams.join(', ') || selectedParamKeys.slice(0, 4).join(', ')}
                       </div>
-                      {liveBaulStatus.probes.map((p) => (
-                        <div key={p.url} className="flex items-center gap-1.5 text-[10px] text-slate-300">
+                      {liveBaulStatus.probes.map((p, idx) => (
+                        <div key={`${idx}:${p.url}`} className="flex items-center gap-1.5 text-[10px] text-slate-300">
                           <Activity className="w-3 h-3 text-emerald-400" />
                           <span className="truncate">{sanitizeWhiteLabelText(p.url, isAdmin)}</span>
                           <span className="text-emerald-300 shrink-0">

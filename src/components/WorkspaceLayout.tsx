@@ -56,6 +56,7 @@ const BASE_NAV_ITEMS: { id: WorkspaceTab; label: string; icon: React.ComponentTy
   { id: 'jumpers', label: 'Router Hub', icon: Zap },
   { id: 'analytics', label: 'Analytics', icon: BarChart3 },
   { id: 'ratelimits', label: 'Rate Limits & Audits', icon: Activity },
+  { id: 'security_audit', label: 'Security & Logins', icon: Shield },
   { id: 'ai_chat', label: 'Gemini AI Chat', icon: Bot },
 ];
 
@@ -130,7 +131,12 @@ export function WorkspaceLayout({
       <nav className="px-3 space-y-1 flex-1 pt-2" aria-label="Workspace navigation">
         {BASE_NAV_ITEMS.filter((item) => isAdmin || item.id === 'faul_app').map((item) => {
           const Icon = item.icon;
-          const label = item.id === 'jumpers' && isAdmin ? 'Jumper Hub' : item.label;
+          const label =
+            item.id === 'jumpers' && isAdmin
+              ? 'Jumper Hub'
+              : item.id === 'faul_app' && isAdmin
+              ? 'FAUL.APP'
+              : item.label;
           const isActive =
             activeTab === item.id || (activeTab === 'builder' && item.id === 'surveys');
           return (

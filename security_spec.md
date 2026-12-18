@@ -17,6 +17,9 @@
 8. **Synced Key Metadata & Authorized Domains**: `/routerKeys/{keyId}` stores only SHA-256 key digests, masked previews, fingerprints, and grace rotation metadata (never plaintext secrets or private service account keys), synchronized solely across verified owners and primary admins (`imon247bd@gmail.com` & `muhaminuli@gmail.com`). `/authorizedDomains/{domainId}` maintains validated HTTP(S) origins synchronized across the same admin accounts.
 9. **Server-Side SSRF Defense**: Outbound HTTP probes and webhook dispatches block non-HTTP(S) schemes, localhost/loopback hosts, link-local metadata endpoints (`169.254.0.0/16`), and private IPv4/IPv6 ranges.
 10. **Non-Secret Cloud Hosting Registry**: `/hostingConnections/{connectionId}` stores only provider IDs, non-secret project/app names, public site URLs, status, and audit timestamps (API tokens, keys, FTP passwords, and secret deploy hook URLs are never written to Firestore or client storage).
+11. **Zero-Trust Access Gate & Approval Workflow**: `/accessRequests/{requestId}` allows verified users to submit and view only their own pending/resubmitted access request (`uid == request.auth.uid && email == request.auth.token.email`). Only verified Synced Primary Admins (`imon247bd@gmail.com`, `muhaminuli@gmail.com`) may approve, reject, list all requests, or manage `/teamInvites/{inviteId}`. Non-admin users cannot self-assign invites or escalate status/assignedRole.
+12. **Immutable Security & Login Audit Trail**: `/securityAuditLogs/{logId}` accepts `create` only from verified users where `actorUid == request.auth.uid` and `timestamp == request.time`, forbids all `update` mutations, and restricts `get`, `list`, and `delete` strictly to Synced Primary Admins.
+13. **Granular Router Scope & Temporary Expiry Enforcement**: `/teamInvites/{inviteId}` optionally carries `routerAccessMode` (`'all'` or `'restricted'`), bounded `allowedRouterIds` (`size <= 45`), and `accessExpiresAt` (ISO timestamp string). Only Synced Primary Admins may configure or update router allowances or expiry dates on invites or approved access requests.
 
 ## 2. Adversarial Payloads (The Dirty Dozen)
 
@@ -30,5 +33,10 @@
 8. **Cross-Tenant List Scraping**: `list` query on `/surveys`, `/dataSources`, or `/webhooks` without matching `ownerId == request.auth.uid` -> Rejected (`resource.data.ownerId == request.auth.uid`).
 9. **Draft Survey Leakage**: Unauthenticated `get` on `/surveys/{draftId}` where `status == 'draft'` -> Rejected (`existing().status == 'published'`).
 10. **Orphan Response Creation**: `create` on `/surveys/nonexistent/responses/r1` -> Rejected (`exists(...)` check on parent survey).
-11. **Response Tampering / Mutation**: `update` on `/surveys/{id}/responses/{respId}` -> Rejected (`allow update: if false`).
+11. **Response Tampering / Mutation**: `update` on `/surveys/{id}/responses/{respId}` -> Rejected (except allowed owner triage labels).
 12. **SSRF Internal Network Probe / Webhook**: Server probe to `http://169.254.169.254/latest/meta-data` or `http://127.0.0.1:3000` -> Rejected (`assertSafeExternalUrl()` returns HTTP 400).
+13. **Self-Approval on Access Request**: Non-admin creating or updating `/accessRequests/{id}` with `status: 'approved'` or `assignedRole: 'team_admin'` -> Rejected (`isAdmin()` required for review fields).
+14. **Security Audit Log Tampering**: Any `update` on `/securityAuditLogs/{logId}` or `list`/`get` by non-admin -> Rejected (`allow update: if false`, `isAdmin()` on reads).
+15. **Invalid Hex Color Injection on Survey**: `{ themeAccentColor: "url(javascript:1)" }` -> Rejected (`themeAccentColor.matches('^#[0-9a-fA-F]{6}$')`).
+16. **Router Scope Tampering on Invite / Request**: Non-admin attempting to inject `allowedRouterIds` or `routerAccessMode` onto `/accessRequests/{id}` or `/teamInvites/{id}` -> Rejected (`isAdmin()` + strict field allowlists).
+

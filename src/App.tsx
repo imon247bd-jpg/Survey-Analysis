@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   GoogleAuthProvider,
   onAuthStateChanged,
@@ -25,6 +25,7 @@ import {
   batchUpdateDataSources,
   batchUpdateSurveys,
   batchUpdateWebhooks,
+  checkUserAuthorization,
   deleteDataSource,
   deleteHostingConnection,
   deleteSurvey,
@@ -39,6 +40,7 @@ import {
   listUserSurveys,
   listWebhooks,
   loadStarterWorkspacePack,
+  logSecurityEvent,
   saveAuthorizedDomain,
   saveDataSource,
   saveHostingConnection,
@@ -46,6 +48,7 @@ import {
   saveSurvey,
   saveWebhook,
   subscribeHostingConnections,
+  subscribeUserAuthorization,
   subscribeUserDataSources,
   subscribeUserSurveys,
   subscribeWebhooks,
@@ -54,6 +57,7 @@ import {
   ROLE_DEFINITIONS,
   type DataSourceDoc,
   type HostingConnectionDoc,
+  type RouterAccessMode,
   type SurveyDoc,
   type UserRole,
   type WebhookConfig,
@@ -77,12 +81,21 @@ import { FaulAppConsole } from './components/FaulAppConsole';
 import { ExportConfigsModal } from './components/ExportConfigsModal';
 import { CloudHostingModal } from './components/CloudHostingModal';
 import { RateLimitAndAuditConsole } from './components/RateLimitAndAuditConsole';
+import { AccessGateScreen } from './components/AccessGateScreen';
+import { SecurityAuditLogView } from './components/SecurityAuditLogView';
 
 function AppWorkspace() {
   const [authReady, setAuthReady] = useState(false);
+  const [authChecking, setAuthChecking] = useState(false);
+  const [isAuthorized, setIsAuthorized] = useState(false);
+  const [authExpired, setAuthExpired] = useState(false);
+  const [routerAccessMode, setRouterAccessMode] = useState<RouterAccessMode>('all');
+  const [allowedRouterIds, setAllowedRouterIds] = useState<string[]>([]);
+  const [accessExpiresAt, setAccessExpiresAt] = useState('');
   const [user, setUser] = useState<User | null>(null);
   const [userRole, setUserRole] = useState<UserRole>('regular_user');
   const [authError, setAuthError] = useState<string | null>(null);
+  const loggedAuthStateRef = useRef<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('faul_app');
 
@@ -298,30 +311,111 @@ function AppWorkspace() {
   );
 
   useEffect(() => {
+    let unsubAuthCheck: (() => void) | null = null;
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
+      if (unsubAuthCheck) {
+        unsubAuthCheck();
+        unsubAuthCheck = null;
+      }
+
       setUser(nextUser);
       setAuthReady(true);
-      if (nextUser) {
-        const profile = await ensureUserProfile(nextUser);
-        setUserRole(profile.role);
-        const sharedAdmin = profile.role === 'admin' || isAdminEmail(nextUser.email);
-        await refreshWorkspace(nextUser.uid, sharedAdmin);
-      } else {
+
+      if (!nextUser) {
+        loggedAuthStateRef.current = null;
+        setAuthChecking(false);
+        setIsAuthorized(false);
+        setAuthExpired(false);
+        setRouterAccessMode('all');
+        setAllowedRouterIds([]);
+        setAccessExpiresAt('');
         setUserRole('regular_user');
         setSurveys([]);
         setDataSources([]);
         setWebhooks([]);
         setHostingConnections([]);
+        return;
       }
+
+      setAuthChecking(true);
+      const initialAuth = await checkUserAuthorization(nextUser);
+      setIsAuthorized(initialAuth.authorized);
+      setAuthExpired(initialAuth.expired);
+      setRouterAccessMode(initialAuth.routerAccessMode);
+      setAllowedRouterIds(initialAuth.allowedRouterIds);
+      setAccessExpiresAt(initialAuth.accessExpiresAt);
+      setUserRole(initialAuth.role);
+      setAuthChecking(false);
+
+      const sessionStateKey = `${nextUser.uid}:${initialAuth.authorized ? 'ok' : initialAuth.expired ? 'expired' : 'blocked'}:${initialAuth.role}`;
+      if (loggedAuthStateRef.current !== sessionStateKey) {
+        loggedAuthStateRef.current = sessionStateKey;
+        void logSecurityEvent(nextUser.uid, {
+          action: initialAuth.authorized ? 'auth.login_success' : 'auth.login_blocked',
+          severity: initialAuth.authorized ? 'info' : 'warning',
+          actorEmail: nextUser.email || '',
+          targetEmail: nextUser.email || '',
+          assignedRole: initialAuth.authorized ? initialAuth.role : undefined,
+          summary: initialAuth.authorized
+            ? `Authorized sign-in by ${nextUser.email} (${initialAuth.role})`
+            : initialAuth.expired
+            ? `Blocked expired login attempt by ${nextUser.email || nextUser.uid}`
+            : `Blocked unlisted login attempt by ${nextUser.email || nextUser.uid} at Access Gate`,
+          details: initialAuth.authorized
+            ? initialAuth.isAdmin
+              ? 'Synced Primary Admin full-studio access granted'
+              : `FAUL.APP access verified (${
+                  initialAuth.routerAccessMode === 'restricted'
+                    ? `${initialAuth.allowedRouterIds.length} router(s)`
+                    : 'all routers'
+                })`
+            : initialAuth.expired
+            ? `Access expired on ${initialAuth.accessExpiresAt.slice(0, 10)}`
+            : 'Account not listed in User & Permissions directory',
+        });
+      }
+
+      if (initialAuth.authorized) {
+        const profile = await ensureUserProfile(nextUser);
+        setUserRole(initialAuth.isAdmin ? 'admin' : initialAuth.role || profile.role);
+        await refreshWorkspace(nextUser.uid, initialAuth.isAdmin);
+      }
+
+      unsubAuthCheck = subscribeUserAuthorization(nextUser, async (liveAuth) => {
+        setIsAuthorized(liveAuth.authorized);
+        setAuthExpired(liveAuth.expired);
+        setRouterAccessMode(liveAuth.routerAccessMode);
+        setAllowedRouterIds(liveAuth.allowedRouterIds);
+        setAccessExpiresAt(liveAuth.accessExpiresAt);
+        setUserRole(liveAuth.role);
+        const liveKey = `${nextUser.uid}:${liveAuth.authorized ? 'ok' : liveAuth.expired ? 'expired' : 'blocked'}:${liveAuth.role}`;
+        if (liveAuth.authorized && loggedAuthStateRef.current !== liveKey) {
+          loggedAuthStateRef.current = liveKey;
+          void logSecurityEvent(nextUser.uid, {
+            action: 'auth.login_success',
+            actorEmail: nextUser.email || '',
+            targetEmail: nextUser.email || '',
+            assignedRole: liveAuth.role,
+            summary: `Session unlocked for ${nextUser.email} (${liveAuth.role})`,
+            details: 'Authorization granted via User & Permissions directory',
+          });
+          await ensureUserProfile(nextUser);
+          await refreshWorkspace(nextUser.uid, liveAuth.isAdmin);
+        }
+      });
     });
-    return unsubscribe;
+
+    return () => {
+      if (unsubAuthCheck) unsubAuthCheck();
+      unsubscribe();
+    };
   }, [refreshWorkspace]);
 
   const currentUid = user?.uid || '';
 
-  // Real-time bounded Firestore sync across dual synced accounts
+  // Real-time bounded Firestore sync across authorized accounts
   useEffect(() => {
-    if (!authReady || !currentUid) return;
+    if (!authReady || authChecking || !isAuthorized || !currentUid) return;
 
     const unsubSurveys = subscribeUserSurveys(currentUid, isAdmin, (nextSurveys) => {
       setSurveys((prev) => {
@@ -352,7 +446,7 @@ function AppWorkspace() {
       unsubWebhooks();
       unsubHosting();
     };
-  }, [authReady, currentUid, isAdmin, syncWebhooksToServer]);
+  }, [authReady, authChecking, isAuthorized, currentUid, isAdmin, syncWebhooksToServer]);
 
   const handleSignIn = async () => {
     setAuthError(null);
@@ -372,7 +466,15 @@ function AppWorkspace() {
   };
 
   const handleSignOut = async () => {
+    if (user) {
+      await logSecurityEvent(user.uid, {
+        action: 'auth.sign_out',
+        actorEmail: user.email || '',
+        summary: `User ${user.email || user.uid} signed out`,
+      });
+    }
     await signOut(auth);
+    setIsAuthorized(false);
     setActiveTab('faul_app');
     setEditingSurvey(null);
   };
@@ -404,11 +506,11 @@ function AppWorkspace() {
     }
   };
 
-  if (!authReady) {
+  if (!authReady || (user && authChecking)) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
         <div className="bg-white border border-slate-200 rounded-xl px-6 py-4 text-sm text-slate-600">
-          Loading workspace...
+          {user ? 'Verifying workspace authorization...' : 'Loading workspace...'}
         </div>
       </div>
     );
@@ -416,6 +518,17 @@ function AppWorkspace() {
 
   if (!user) {
     return <AuthLanding onSignIn={handleSignIn} errorMessage={authError} />;
+  }
+
+  if (!isAuthorized) {
+    return (
+      <AccessGateScreen
+        user={user}
+        expired={authExpired}
+        accessExpiresAt={accessExpiresAt}
+        onSignOut={handleSignOut}
+      />
+    );
   }
 
   const roleCapabilities = ROLE_DEFINITIONS[userRole] || ROLE_DEFINITIONS.regular_user;
@@ -601,6 +714,9 @@ function AppWorkspace() {
           user={user}
           userRole={userRole}
           isAdmin={isAdmin}
+          routerAccessMode={routerAccessMode}
+          allowedRouterIds={allowedRouterIds}
+          accessExpiresAt={accessExpiresAt}
           userDataSources={dataSources}
           onSwitchWorkspaceTab={(tab, jumperSubTab) => {
             if (tab === 'jumpers' && jumperSubTab) {
@@ -656,6 +772,8 @@ function AppWorkspace() {
         : 'Workspace / Router Hub & E2E Studio'
       : activeTab === 'ratelimits'
       ? 'Workspace / Rate Limits & Chronological Audit Logs'
+      : activeTab === 'security_audit'
+      ? 'Workspace / Security & Access Audit Log'
       : activeTab === 'ai_chat'
       ? 'Workspace / Gemini AI Chat & Search'
       : 'Workspace / Analytics & Export';
@@ -725,6 +843,15 @@ function AppWorkspace() {
           dataSources={dataSources}
           userEmail={user.email || ''}
           isAdmin={isAdmin}
+          onOpenTeamRoles={() => setShowTeamRolesModal(true)}
+          onCopyText={handleCopyLink}
+        />
+      )}
+
+      {activeTab === 'security_audit' && isAdmin && (
+        <SecurityAuditLogView
+          isAdmin={isAdmin}
+          onOpenTeamRoles={() => setShowTeamRolesModal(true)}
           onCopyText={handleCopyLink}
         />
       )}

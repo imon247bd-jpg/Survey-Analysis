@@ -102,7 +102,11 @@ service cloud.firestore {
 
     function isValidTeamInvite(data, inviteId) {
       return data.keys().hasAll(['id', 'email', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'email', 'role', 'assignedBy', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'email', 'role', 'assignedBy', 'notes',
+          'routerAccessMode', 'allowedRouterIds', 'accessExpiresAt',
+          'createdAt', 'updatedAt'
+        ])
         && data.id is string
         && data.id == inviteId
         && isValidId(data.id)
@@ -113,6 +117,13 @@ service cloud.firestore {
         && data.assignedBy is string
         && data.assignedBy.size() <= 200
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && (!('routerAccessMode' in data) || data.routerAccessMode in ['all', 'restricted'])
+        && (!('allowedRouterIds' in data) || (
+          data.allowedRouterIds is list &&
+          data.allowedRouterIds.size() <= 45 &&
+          (data.allowedRouterIds.size() == 0 || (data.allowedRouterIds[0] is string && data.allowedRouterIds[0].size() <= 64))
+        ))
+        && (!('accessExpiresAt' in data) || (data.accessExpiresAt is string && data.accessExpiresAt.size() <= 64))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -216,7 +227,13 @@ service cloud.firestore {
         && data.questions is list
         && data.questions.size() <= 50
         && (data.questions.size() == 0 || data.questions[0] is map)
-        && (!('themeAccentColor' in data) || data.themeAccentColor in ['slate', 'indigo', 'emerald', 'rose', 'amber'])
+        && (!('themeAccentColor' in data) || (
+          data.themeAccentColor is string &&
+          data.themeAccentColor.size() <= 30 && (
+            data.themeAccentColor in ['slate', 'indigo', 'emerald', 'rose', 'amber'] ||
+            data.themeAccentColor.matches('^#[0-9a-fA-F]{6}$')
+          )
+        ))
         && (!('themeFont' in data) || data.themeFont in ['sans', 'display', 'mono'])
         && (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 500))
         && data.createdAt is timestamp
@@ -386,6 +403,85 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAccessRequest(data, requestId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'email', 'displayName', 'requestedRole', 'reason', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'email', 'displayName', 'photoURL', 'requestedRole', 'assignedRole',
+          'routerAccessMode', 'allowedRouterIds',
+          'reason', 'status', 'reviewerEmail', 'reviewerNote', 'reviewedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == requestId
+        && isValidId(data.id)
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 200
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && data.requestedRole in ['team_admin', 'moderator', 'worker', 'regular_user']
+        && (!('assignedRole' in data) || data.assignedRole in ['team_admin', 'moderator', 'worker', 'regular_user'])
+        && (!('routerAccessMode' in data) || data.routerAccessMode in ['all', 'restricted'])
+        && (!('allowedRouterIds' in data) || (
+          data.allowedRouterIds is list &&
+          data.allowedRouterIds.size() <= 45 &&
+          (data.allowedRouterIds.size() == 0 || (data.allowedRouterIds[0] is string && data.allowedRouterIds[0].size() <= 64))
+        ))
+        && data.reason is string
+        && data.reason.size() <= 400
+        && data.status in ['pending', 'approved', 'rejected']
+        && (!('reviewerEmail' in data) || (data.reviewerEmail is string && data.reviewerEmail.size() <= 200))
+        && (!('reviewerNote' in data) || (data.reviewerNote is string && data.reviewerNote.size() <= 300))
+        && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSecurityAuditLog(data, logId) {
+      return data.keys().hasAll([
+          'id', 'action', 'category', 'severity', 'actorUid', 'actorEmail', 'summary', 'timestamp'
+        ])
+        && data.keys().hasOnly([
+          'id', 'action', 'category', 'severity', 'actorUid', 'actorEmail',
+          'targetEmail', 'assignedRole', 'summary', 'details', 'userAgent', 'origin', 'timestamp'
+        ])
+        && data.id is string
+        && data.id == logId
+        && isValidId(data.id)
+        && data.action in [
+          'auth.login_success',
+          'auth.login_blocked',
+          'auth.sign_out',
+          'access_request.created',
+          'access_request.approved',
+          'access_request.rejected',
+          'role.assigned',
+          'role.updated',
+          'role.revoked'
+        ]
+        && data.category in ['auth', 'access_request', 'permission']
+        && data.severity in ['info', 'warning', 'critical']
+        && data.actorUid is string
+        && data.actorUid.size() >= 1
+        && data.actorUid.size() <= 128
+        && data.actorEmail is string
+        && data.actorEmail.size() <= 200
+        && (!('targetEmail' in data) || (data.targetEmail is string && data.targetEmail.size() <= 200))
+        && (!('assignedRole' in data) || data.assignedRole in ['admin', 'team_admin', 'moderator', 'worker', 'regular_user'])
+        && data.summary is string
+        && data.summary.size() >= 1
+        && data.summary.size() <= 240
+        && (!('details' in data) || (data.details is string && data.details.size() <= 500))
+        && (!('userAgent' in data) || (data.userAgent is string && data.userAgent.size() <= 240))
+        && (!('origin' in data) || (data.origin is string && data.origin.size() <= 260))
+        && data.timestamp is timestamp;
+    }
+
     // --- Test Connection Guard ---
     match /test/{docId} {
       allow get: if true;
@@ -426,39 +522,24 @@ service cloud.firestore {
         isSignedIn() && resource.data.email == request.auth.token.email
       );
       allow create: if isValidId(inviteId)
+        && isAdmin()
         && isValidTeamInvite(incoming(), inviteId)
+        && incoming().role in ['team_admin', 'moderator', 'worker', 'regular_user']
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && (
-          isAdmin() ||
-          (
-            isVerifiedUser() &&
-            incoming().role in ['team_admin', 'moderator', 'worker', 'regular_user'] &&
-            incoming().role != 'admin' &&
-            request.auth.token.email == incoming().assignedBy
-          )
-        );
+        && incoming().updatedAt == request.time;
       allow update: if isValidId(inviteId)
+        && isAdmin()
         && isValidTeamInvite(incoming(), inviteId)
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        && incoming().role in ['team_admin', 'moderator', 'worker', 'regular_user']
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'email', 'role', 'assignedBy', 'notes', 'updatedAt'
-        ])
-        && (
-          isAdmin() ||
-          (
-            isVerifiedUser() &&
-            existing().role != 'admin' &&
-            incoming().role in ['team_admin', 'moderator', 'worker', 'regular_user'] &&
-            incoming().role != 'admin'
-          )
-        );
-      allow delete: if isValidId(inviteId) && (
-        isAdmin() ||
-        (isVerifiedUser() && resource.data.assignedBy == request.auth.token.email)
-      );
+          'email', 'role', 'assignedBy', 'notes',
+          'routerAccessMode', 'allowedRouterIds', 'accessExpiresAt',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(inviteId) && isAdmin();
     }
 
     match /webhooks/{webhookId} {
@@ -666,6 +747,69 @@ service cloud.firestore {
         && incoming().actorUid == request.auth.uid
         && incoming().createdAt == request.time;
       allow update, delete: if false;
+    }
+
+    match /accessRequests/{requestId} {
+      allow get: if isValidId(requestId) && (
+        isAdmin() ||
+        (isVerifiedUser() && (existing().uid == request.auth.uid || existing().email == request.auth.token.email))
+      );
+      allow list: if isAdmin() || (
+        isVerifiedUser() && (resource.data.uid == request.auth.uid || resource.data.email == request.auth.token.email)
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(requestId)
+        && isValidAccessRequest(incoming(), requestId)
+        && incoming().uid == request.auth.uid
+        && incoming().email == request.auth.token.email
+        && incoming().status == 'pending'
+        && !('assignedRole' in incoming())
+        && !('routerAccessMode' in incoming())
+        && !('allowedRouterIds' in incoming())
+        && !('reviewerEmail' in incoming())
+        && !('reviewerNote' in incoming())
+        && !('reviewedAt' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId)
+        && isValidAccessRequest(incoming(), requestId)
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'assignedRole', 'routerAccessMode', 'allowedRouterIds',
+              'reviewerEmail', 'reviewerNote', 'reviewedAt', 'updatedAt'
+            ]) &&
+            (!('reviewedAt' in incoming()) || incoming().reviewedAt == request.time)
+          ) ||
+          (
+            isVerifiedUser() &&
+            existing().uid == request.auth.uid &&
+            existing().email == request.auth.token.email &&
+            incoming().status == 'pending' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoURL', 'requestedRole', 'reason', 'status', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    match /securityAuditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidSecurityAuditLog(incoming(), logId)
+        && incoming().actorUid == request.auth.uid
+        && incoming().timestamp == request.time;
+      allow update: if false;
+      allow delete: if isValidId(logId) && isAdmin();
     }
   }
 }
